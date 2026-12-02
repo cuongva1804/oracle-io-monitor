@@ -1,16 +1,21 @@
 """
 API layer: REST + WebSocket cho frontend dashboard (thay cho dữ liệu mock trong artifact demo).
 Chạy: uvicorn main:app --host 0.0.0.0 --port 8080
+
+Mọi endpoint (trừ /docs, /openapi.json) đều yêu cầu header `Authorization: Bearer <token>`
+và role tối thiểu tương ứng — xem auth.py và bảng phân quyền trong backend/README.md.
 """
 import asyncio
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+import auth
 import db_oracle
 import db_store as ts
 import collector
@@ -20,6 +25,8 @@ import schema_compare
 import health_check
 import session_manager
 import connections as conn_registry
+from auth import current_user, ensure_role, require
+from config import CORS_ORIGINS, PRIMARY_CONNECTION_NAME
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("oracle_monitor.api")
@@ -31,6 +38,7 @@ _scheduler = None
 async def lifespan(app: FastAPI):
     global _scheduler
     ts.init_db()  # tự tạo file SQLite + toàn bộ bảng nếu chưa có, không cần chạy schema.sql tay
+    auth.ensure_primary_connection()  # để cấp quyền RBAC được trên CSDL chính
     db_oracle.init_pool()
     _scheduler = collector.start_scheduler()
     automation_designer.init_scheduler(_scheduler)  # dùng chung scheduler cho automation jobs
@@ -42,20 +50,34 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Oracle I/O Monitor API", lifespan=lifespan)
 
 # Cho phép frontend (file tĩnh, có thể mở từ origin khác) gọi API.
-# Thu hẹp allow_origins về domain thật trước khi đưa lên production.
+# Đặt CORS_ORIGINS trong .env về domain thật trước khi đưa lên production.
+# Xác thực dùng header Authorization (không dùng cookie) nên không bật allow_credentials.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+viewer = require("viewer")
+operator = require("operator")
+admin = require("admin")
+
+
+# ---------------------------------------------------------------
+# Thông tin user hiện tại (frontend dùng để kiểm tra token)
+# ---------------------------------------------------------------
+
+@app.get("/auth/me")
+def auth_me(username: str = Depends(current_user)):
+    return {"username": username, "permissions": session_manager.list_permissions(username)}
 
 
 # ---------------------------------------------------------------
 # REST — snapshot hiện tại (panel KPI + Bottleneck)
 # ---------------------------------------------------------------
 
-@app.get("/metrics/live")
+@app.get("/metrics/live", dependencies=[Depends(viewer)])
 def metrics_live():
     now = datetime.utcnow()
     window_start = now - timedelta(minutes=2)
@@ -77,7 +99,7 @@ def _latest(metric_name: str):
 # REST — sơ đồ dòng chảy I/O (đọc trực tiếp Oracle, không qua store)
 # ---------------------------------------------------------------
 
-@app.get("/flow")
+@app.get("/flow", dependencies=[Depends(viewer)])
 def flow():
     return db_oracle.get_session_flow()
 
@@ -86,7 +108,7 @@ def flow():
 # REST — replay lịch sử
 # ---------------------------------------------------------------
 
-@app.get("/replay")
+@app.get("/replay", dependencies=[Depends(viewer)])
 def replay(metric: str, hours: int = 24):
     now = datetime.utcnow()
     start = now - timedelta(hours=hours)
@@ -109,7 +131,8 @@ class RewriteRequest(BaseModel):
     candidates: list[RewriteCandidate]
 
 
-@app.post("/analyze/rewrite")
+# EXPLAIN PLAN không thực thi câu lệnh nên chỉ cần viewer
+@app.post("/analyze/rewrite", dependencies=[Depends(viewer)])
 def analyze_rewrite(req: RewriteRequest):
     results = []
     for i, c in enumerate(req.candidates):
@@ -123,7 +146,7 @@ def analyze_rewrite(req: RewriteRequest):
 # REST — SQL capture real-time (panel Index Analyzer, dùng cho frontend demo)
 # ---------------------------------------------------------------
 
-@app.get("/sql/top-active")
+@app.get("/sql/top-active", dependencies=[Depends(viewer)])
 def api_top_sql(limit: int = 20):
     return db_oracle.get_top_sql(limit)
 
@@ -135,8 +158,10 @@ class IndexWhatifRequest(BaseModel):
     drop_index_ddl: str
 
 
+# Chạy DDL tuỳ ý do client gửi lên (CREATE/DROP INDEX) -> chỉ admin
 @app.post("/analyze/index-whatif")
-def api_index_whatif(req: IndexWhatifRequest):
+def api_index_whatif(req: IndexWhatifRequest, username: str = Depends(admin)):
+    log.warning("index-whatif bởi %s: %s", username, req.create_index_ddl[:200])
     return db_oracle.whatif_index(
         req.sql_before, req.create_index_ddl, req.sql_after_with_hint, req.drop_index_ddl
     )
@@ -144,10 +169,15 @@ def api_index_whatif(req: IndexWhatifRequest):
 
 # ---------------------------------------------------------------
 # WebSocket — đẩy số liệu live cho dashboard (thay setInterval giả lập)
+# Trình duyệt không gửi được header Authorization khi mở WebSocket -> token qua ?token=
 # ---------------------------------------------------------------
 
 @app.websocket("/ws/live")
-async def ws_live(websocket: WebSocket):
+async def ws_live(websocket: WebSocket, token: str | None = None):
+    username = auth.resolve_token(token)
+    if not username or not session_manager.check_permission(username, PRIMARY_CONNECTION_NAME, "viewer"):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
     await websocket.accept()
     try:
         while True:
@@ -161,17 +191,17 @@ async def ws_live(websocket: WebSocket):
 # Mục 3 — Object Manager
 # ===================================================================
 
-@app.get("/objects")
+@app.get("/objects", dependencies=[Depends(viewer)])
 def api_list_objects(schema: str, object_type: str | None = None):
     return object_manager.list_objects(schema, object_type)
 
 
-@app.get("/objects/ddl")
+@app.get("/objects/ddl", dependencies=[Depends(viewer)])
 def api_get_ddl(schema: str, object_name: str, object_type: str):
     return {"ddl": object_manager.get_ddl(schema, object_name, object_type)}
 
 
-@app.get("/objects/dependents")
+@app.get("/objects/dependents", dependencies=[Depends(viewer)])
 def api_dependents(schema: str, object_name: str):
     return object_manager.dependent_objects(schema, object_name)
 
@@ -184,12 +214,13 @@ class DropObjectRequest(BaseModel):
 
 
 @app.post("/objects/drop")
-def api_drop_object(req: DropObjectRequest):
+def api_drop_object(req: DropObjectRequest, username: str = Depends(admin)):
     try:
         object_manager.drop_object(req.schema_name, req.object_name, req.object_type, req.confirm)
-        return {"status": "dropped"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    log.warning("DROP %s %s.%s bởi %s", req.object_type, req.schema_name, req.object_name, username)
+    return {"status": "dropped"}
 
 
 # ===================================================================
@@ -203,23 +234,34 @@ class CreateJobRequest(BaseModel):
     schedule_cron: str | None = None
 
 
+# Job chứa SQL tuỳ ý chạy trên các target -> cần admin trên TỪNG target
 @app.post("/automation/jobs")
-def api_create_job(req: CreateJobRequest):
+def api_create_job(req: CreateJobRequest, username: str = Depends(current_user)):
+    for target in req.targets:
+        ensure_role(username, target, "admin")
     job_id = automation_designer.create_job(req.name, req.targets, req.steps, req.schedule_cron)
+    log.warning("Automation job %s (%s) tạo bởi %s", job_id, req.name, username)
     return {"job_id": job_id}
 
 
-@app.get("/automation/jobs")
+@app.get("/automation/jobs", dependencies=[Depends(viewer)])
 def api_list_jobs():
     return automation_designer.list_jobs()
 
 
 @app.post("/automation/jobs/{job_id}/run")
-def api_run_job(job_id: int):
+def api_run_job(job_id: int, username: str = Depends(current_user)):
+    try:
+        job = automation_designer._get_job(job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    for target in job["targets"]:
+        ensure_role(username, target, "operator")
+    log.warning("Automation job %s chạy thủ công bởi %s", job_id, username)
     return automation_designer.run_job(job_id)
 
 
-@app.get("/automation/jobs/{job_id}/history")
+@app.get("/automation/jobs/{job_id}/history", dependencies=[Depends(viewer)])
 def api_job_history(job_id: int):
     return automation_designer.job_history(job_id)
 
@@ -237,33 +279,41 @@ class RegisterConnectionRequest(BaseModel):
 
 
 @app.post("/connections")
-def api_register_connection(req: RegisterConnectionRequest):
+def api_register_connection(req: RegisterConnectionRequest, username: str = Depends(admin)):
+    if req.name == PRIMARY_CONNECTION_NAME:
+        raise HTTPException(status_code=400, detail="Không được ghi đè kết nối chính qua API")
     conn_registry.register_connection(req.name, req.dsn, req.username, req.env, req.note)
+    log.warning("Kết nối '%s' (%s) đăng ký bởi %s", req.name, req.dsn, username)
     return {"status": "registered"}
 
 
-@app.get("/connections")
+@app.get("/connections", dependencies=[Depends(viewer)])
 def api_list_connections():
     return conn_registry.list_connections()
 
 
 # ===================================================================
-# Mục 4 — Schema/Data Compare
+# Mục 4 — Schema/Data Compare (kiểm tra quyền trên từng target)
 # ===================================================================
 
 @app.get("/compare/schema")
-def api_compare_schema(target_a: str, target_b: str, schema: str):
+def api_compare_schema(target_a: str, target_b: str, schema: str, username: str = Depends(current_user)):
+    ensure_role(username, target_a, "viewer")
+    ensure_role(username, target_b, "viewer")
     return schema_compare.compare_schema_live(target_a, target_b, schema)
 
 
 @app.post("/compare/snapshot")
-def api_create_snapshot(target: str, schema: str, snapshot_name: str):
+def api_create_snapshot(target: str, schema: str, snapshot_name: str, username: str = Depends(current_user)):
+    ensure_role(username, target, "operator")
     snap_id = schema_compare.create_snapshot(target, schema, snapshot_name)
     return {"snapshot_id": snap_id}
 
 
 @app.get("/compare/with-snapshot")
-def api_compare_with_snapshot(target: str, schema: str, snapshot_name: str):
+def api_compare_with_snapshot(target: str, schema: str, snapshot_name: str,
+                              username: str = Depends(current_user)):
+    ensure_role(username, target, "viewer")
     try:
         return schema_compare.compare_with_snapshot(target, schema, snapshot_name)
     except ValueError as e:
@@ -271,7 +321,10 @@ def api_compare_with_snapshot(target: str, schema: str, snapshot_name: str):
 
 
 @app.get("/compare/data")
-def api_compare_data(target_a: str, target_b: str, schema: str, table: str, pk_column: str):
+def api_compare_data(target_a: str, target_b: str, schema: str, table: str, pk_column: str,
+                     username: str = Depends(current_user)):
+    ensure_role(username, target_a, "viewer")
+    ensure_role(username, target_b, "viewer")
     return schema_compare.compare_table_data(target_a, target_b, schema, table, pk_column)
 
 
@@ -279,13 +332,13 @@ def api_compare_data(target_a: str, target_b: str, schema: str, table: str, pk_c
 # Mục 5 — Health Check + dự báo dung lượng
 # ===================================================================
 
-@app.get("/healthcheck/run")
+@app.get("/healthcheck/run", dependencies=[Depends(viewer)])
 def api_run_healthcheck():
     results = health_check.run_all_checks()
     return {"summary": health_check.summary(results), "checks": results}
 
 
-@app.get("/capacity/forecast")
+@app.get("/capacity/forecast", dependencies=[Depends(viewer)])
 def api_capacity_forecast(tablespace: str):
     return health_check.forecast_tablespace_full(tablespace)
 
@@ -294,12 +347,12 @@ def api_capacity_forecast(tablespace: str):
 # Mục 6 — Session Manager + RBAC
 # ===================================================================
 
-@app.get("/sessions")
+@app.get("/sessions", dependencies=[Depends(viewer)])
 def api_list_sessions():
     return session_manager.list_sessions_with_locks()
 
 
-@app.get("/sessions/blocking-tree")
+@app.get("/sessions/blocking-tree", dependencies=[Depends(viewer)])
 def api_blocking_tree():
     return session_manager.blocking_tree()
 
@@ -307,21 +360,21 @@ def api_blocking_tree():
 class KillSessionRequest(BaseModel):
     sid: int
     serial: int
-    actor: str
     reason: str
     immediate: bool = True
+    # `actor` không còn nhận từ client — lấy từ user đã xác thực để audit không bị giả mạo
 
 
 @app.post("/sessions/kill")
-def api_kill_session(req: KillSessionRequest):
+def api_kill_session(req: KillSessionRequest, username: str = Depends(operator)):
     try:
-        session_manager.kill_session(req.sid, req.serial, req.actor, req.reason, req.immediate)
+        session_manager.kill_session(req.sid, req.serial, username, req.reason, req.immediate)
         return {"status": "killed"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.get("/sessions/kill-audit")
+@app.get("/sessions/kill-audit", dependencies=[Depends(operator)])
 def api_kill_audit():
     return session_manager.kill_audit_history()
 
@@ -333,14 +386,20 @@ class GrantPermissionRequest(BaseModel):
 
 
 @app.post("/rbac/grant")
-def api_grant_permission(req: GrantPermissionRequest):
+def api_grant_permission(req: GrantPermissionRequest, actor: str = Depends(admin)):
     try:
         session_manager.grant_permission(req.username, req.connection_name, req.role)
-        return {"status": "granted"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="User hoặc kết nối chưa tồn tại")
+    log.warning("RBAC: %s cấp '%s' cho %s trên %s", actor, req.role, req.username, req.connection_name)
+    return {"status": "granted"}
 
 
 @app.get("/rbac/permissions")
-def api_list_permissions(username: str):
+def api_list_permissions(username: str, actor: str = Depends(current_user)):
+    # Ai cũng xem được quyền của chính mình; xem của người khác cần admin
+    if username != actor:
+        ensure_role(actor, PRIMARY_CONNECTION_NAME, "admin")
     return session_manager.list_permissions(username)

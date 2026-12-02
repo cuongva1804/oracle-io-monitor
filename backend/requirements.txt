@@ -1,6 +1,6 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
-python-oracledb>=2.0
+oracledb>=2.0  # tên gói trên PyPI là "oracledb" (thư viện python-oracledb)
 apscheduler>=3.10
 python-dotenv>=1.0
 pydantic>=2.6

@@ -136,6 +136,8 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
       <input id="apiBaseInput" type="text" placeholder="API base (vd: http://host:8080), để trống = cùng origin"
         style="background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:6px 10px;font-size:11px;font-family:var(--mono);width:260px">
+      <input id="apiTokenInput" type="password" autocomplete="off" placeholder="API token (oim_…)"
+        style="background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:6px 10px;font-size:11px;font-family:var(--mono);width:180px">
       <span class="pill" id="statusPill"><span class="dot"></span><span id="statusText">Đang kết nối…</span></span>
       <div class="tabs">
         <button class="tab active" id="tabLive">Thời gian thực</button>
@@ -247,15 +249,37 @@ const apiInput = document.getElementById('apiBaseInput');
 apiInput.value = apiBase;
 apiInput.addEventListener('change', ()=>{ apiBase = apiInput.value.trim().replace(/\/$/,''); });
 
+// API token: lưu trong sessionStorage (mất khi đóng tab) — KHÔNG truyền qua URL để tránh lộ
+// trong lịch sử trình duyệt / log proxy. Tạo token bằng backend/manage_auth.py.
+const TOKEN_KEY='oim_api_token';
+let apiToken='';
+try { apiToken = sessionStorage.getItem(TOKEN_KEY) || ''; } catch(e) {}
+const tokenInput = document.getElementById('apiTokenInput');
+tokenInput.value = apiToken;
+tokenInput.addEventListener('change', ()=>{
+  apiToken = tokenInput.value.trim();
+  try { apiToken ? sessionStorage.setItem(TOKEN_KEY, apiToken) : sessionStorage.removeItem(TOKEN_KEY); } catch(e) {}
+});
+
 function apiUrl(path){ return apiBase + path; }
+function authHeaders(extra){
+  const h = Object.assign({}, extra||{});
+  if(apiToken) h['Authorization'] = 'Bearer ' + apiToken;
+  return h;
+}
+function httpError(res){
+  if(res.status===401) return new Error('HTTP 401 — thiếu hoặc sai API token (nhập ở ô "API token")');
+  if(res.status===403) return new Error('HTTP 403 — token hợp lệ nhưng không đủ quyền cho thao tác này');
+  return new Error('HTTP '+res.status);
+}
 async function apiGet(path){
-  const res = await fetch(apiUrl(path));
-  if(!res.ok) throw new Error('HTTP '+res.status);
+  const res = await fetch(apiUrl(path), {headers: authHeaders()});
+  if(!res.ok) throw httpError(res);
   return res.json();
 }
 async function apiPost(path, body){
-  const res = await fetch(apiUrl(path), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
-  if(!res.ok) throw new Error('HTTP '+res.status);
+  const res = await fetch(apiUrl(path), {method:'POST', headers: authHeaders({'Content-Type':'application/json'}), body: JSON.stringify(body)});
+  if(!res.ok) throw httpError(res);
   return res.json();
 }
 
@@ -264,7 +288,7 @@ function setConnStatus(ok, msg){
   if(ok){
     sub.textContent = 'Đã kết nối backend — dữ liệu thật';
   } else {
-    sub.textContent = 'Mất kết nối backend: ' + (msg||'không rõ lỗi') + ' — kiểm tra ô API base ở trên, hoặc backend chưa chạy';
+    sub.textContent = 'Mất kết nối backend: ' + (msg||'không rõ lỗi') + ' — kiểm tra ô API base / API token ở trên, hoặc backend chưa chạy';
     const pill=document.getElementById('statusPill');
     pill.style.background='rgba(229,72,77,.12)'; pill.style.borderColor='rgba(229,72,77,.4)'; pill.style.color='#ff9a9a';
     pill.querySelector('.dot').style.background='#E5484D';

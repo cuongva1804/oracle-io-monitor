@@ -112,6 +112,18 @@ def init_db():
           role            TEXT NOT NULL CHECK (role IN ('viewer','operator','admin')),
           PRIMARY KEY (username, connection_name)
         );
+
+        -- API token (xem auth.py) — chỉ lưu SHA-256, không lưu token gốc
+        CREATE TABLE IF NOT EXISTS api_tokens (
+          id           INTEGER PRIMARY KEY AUTOINCREMENT,
+          token_hash   TEXT NOT NULL UNIQUE,
+          username     TEXT NOT NULL REFERENCES rbac_users(username),
+          label        TEXT,
+          created_at   TEXT NOT NULL,
+          expires_at   TEXT,
+          last_used_at TEXT,
+          revoked_at   TEXT
+        );
         """)
     log.info("SQLite store sẵn sàng tại %s", SQLITE_PATH)
 

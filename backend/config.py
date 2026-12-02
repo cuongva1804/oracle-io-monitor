@@ -17,6 +17,13 @@ ORACLE_POOL_MAX = int(os.environ.get("ORACLE_POOL_MAX", 4))
 # File cục bộ, tự tạo khi chạy lần đầu — không cần cài đặt DB server riêng.
 SQLITE_PATH = os.environ.get("MONITOR_SQLITE_PATH", "monitor.db")
 
+# --- Xác thực / phân quyền API (xem auth.py) ---
+# Tên kết nối đại diện cho CSDL chính ở trên trong bảng connections/rbac_permissions.
+PRIMARY_CONNECTION_NAME = os.environ.get("PRIMARY_CONNECTION_NAME", "primary")
+# Danh sách origin được phép gọi API từ trình duyệt, phân tách bằng dấu phẩy.
+# Mặc định "*" để tiện test — đặt domain cụ thể khi triển khai thật.
+CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", "*").split(",") if o.strip()]
+
 # --- Thông số thu thập ---
 POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", 15))
 RETENTION_DAYS = int(os.environ.get("RETENTION_DAYS", 30))
