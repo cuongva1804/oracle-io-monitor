@@ -1,6 +1,6 @@
 """
 Data collector: polling định kỳ Oracle, tự tính delta cho các counter tích lũy
-(v$sysstat, v$system_event), ghi kết quả vào Postgres time-series store.
+(v$iostat_file, v$sysstat, v$system_event), ghi kết quả vào time-series store (SQLite).
 Chạy nền bằng APScheduler, khởi động cùng FastAPI app (xem main.py).
 """
 import logging
@@ -16,6 +16,7 @@ log = logging.getLogger("oracle_monitor.collector")
 # Giữ snapshot lần poll trước để tự tính delta (Oracle trả về số TÍCH LŨY)
 _last_sysstat: dict = {}
 _last_wait_events: dict = {}
+_last_iostat: dict = {}
 _last_poll_time: float | None = None
 
 # Ngưỡng cảnh báo (ms) — có thể đưa ra config/UI sau này thay vì hardcode
@@ -35,7 +36,7 @@ def poll_once():
     _last_poll_time = now
 
     try:
-        _collect_iostat()
+        _collect_iostat(elapsed)
         _collect_sysstat_delta(elapsed)
         _collect_sessions()
         _collect_wait_events_delta(elapsed)
@@ -43,15 +44,34 @@ def poll_once():
         log.exception("Lỗi khi poll Oracle — bỏ qua chu kỳ này, thử lại lần sau")
 
 
-def _collect_iostat():
+# v$iostat_file -> metric (đơn vị/giây). Các cột đều TÍCH LŨY từ lúc instance khởi động,
+# nên phải lấy hiệu giữa 2 lần poll rồi chia cho thời gian thực đã trôi qua.
+_IOSTAT_RATE_METRICS = {
+    "total_reads": "iops_read",      # số request đọc / giây
+    "total_writes": "iops_write",    # số request ghi / giây
+    "read_mb": "io_read_mb_s",       # MB đọc / giây
+    "write_mb": "io_write_mb_s",     # MB ghi / giây
+}
+
+
+def _collect_iostat(elapsed_sec: float):
+    global _last_iostat
     io = db_oracle.get_iostat_summary()
     if not io:
         return
+    current = {k: float(io.get(k) or 0) for k in _IOSTAT_RATE_METRICS}
+    prev = _last_iostat
+    _last_iostat = current
+    # Lần poll đầu chưa có mốc để so -> chưa ghi gì
+    if not prev or elapsed_sec <= 0:
+        return
+    deltas = {k: current[k] - prev[k] for k in current}
+    if any(d < 0 for d in deltas.values()):
+        log.info("Counter v$iostat_file bị reset (instance restart?) — bỏ qua chu kỳ này")
+        return
     ts.write_metrics_batch([
-        ("iops_read", io.get("total_reads") or 0, None),
-        ("iops_write", io.get("total_writes") or 0, None),
-        ("io_read_mb", io.get("read_mb") or 0, None),
-        ("io_write_mb", io.get("write_mb") or 0, None),
+        (metric, round(deltas[col] / elapsed_sec, 2), None)
+        for col, metric in _IOSTAT_RATE_METRICS.items()
     ])
 
 

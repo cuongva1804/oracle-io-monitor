@@ -26,6 +26,9 @@ ORACLE_MONITOR_USER=monitor_ro
 ORACLE_MONITOR_PASSWORD=<password>
 ORACLE_MONITOR_DSN=10.29.8.65:1521/cdbims
 POLL_INTERVAL_SECONDS=15
+# Tuỳ chọn — đặt =1 nếu kết nối bị cắt ngay với lỗi DPY-4011 (ví dụ Oracle chạy trong VM
+# QEMU dùng user-mode networking, không hỗ trợ gói out-of-band):
+ORACLE_DISABLE_OOB=0
 # Tuỳ chọn — mặc định là monitor.db trong thư mục chạy:
 MONITOR_SQLITE_PATH=monitor.db
 # Tuỳ chọn — tên kết nối đại diện cho CSDL chính trong RBAC (mặc định "primary"):
@@ -110,6 +113,11 @@ cho dữ liệu). Cách dùng:
    `/analyze/rewrite` (EXPLAIN PLAN thật); tab "Index Analyzer" gọi `/sql/top-active`
    và `/analyze/index-whatif` (tạo/xoá invisible index thật để đo what-if — xem lưu ý
    bảo mật bên dưới).
+
+**Đơn vị số liệu I/O:** `iops_read`/`iops_write` là số request mỗi giây, còn
+`io_read_mb_s`/`io_write_mb_s` là MB mỗi giây. Collector lấy hiệu giữa 2 lần poll
+`v$iostat_file` (vốn là bộ đếm tích luỹ) rồi chia cho thời gian giữa 2 lần poll. Vì vậy
+sau khi khởi động backend phải chờ khoảng 2 chu kỳ poll mới có giá trị đầu tiên.
 
 CORS cấu hình bằng `CORS_ORIGINS` trong `.env` (mặc định `*` để file tĩnh gọi được từ
 origin khác); **đặt domain cụ thể trước khi đưa lên production.**

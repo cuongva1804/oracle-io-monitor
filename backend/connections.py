@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 import oracledb
 import db_store as ts
+from config import ORACLE_DISABLE_OOB
 
 log = logging.getLogger("oracle_monitor.connections")
 
@@ -57,6 +58,7 @@ def get_pool(name: str) -> oracledb.ConnectionPool:
 
     pool = oracledb.create_pool(
         user=row["username"], password=password, dsn=row["dsn"], min=1, max=3,
+        disable_oob=ORACLE_DISABLE_OOB,
     )
     _pools[name] = pool
     log.info("Đã tạo pool cho kết nối '%s' (%s)", name, row["dsn"])

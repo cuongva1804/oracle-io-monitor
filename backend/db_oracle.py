@@ -4,7 +4,8 @@ pip install python-oracledb
 """
 import oracledb
 import logging
-from config import ORACLE_USER, ORACLE_PASSWORD, ORACLE_DSN, ORACLE_POOL_MIN, ORACLE_POOL_MAX
+from config import (ORACLE_USER, ORACLE_PASSWORD, ORACLE_DSN, ORACLE_POOL_MIN, ORACLE_POOL_MAX,
+                    ORACLE_DISABLE_OOB)
 
 log = logging.getLogger("oracle_monitor.db_oracle")
 
@@ -21,6 +22,7 @@ def init_pool():
             min=ORACLE_POOL_MIN,
             max=ORACLE_POOL_MAX,
             increment=1,
+            disable_oob=ORACLE_DISABLE_OOB,
         )
         log.info("Oracle connection pool initialized: %s", ORACLE_DSN)
     return _pool
