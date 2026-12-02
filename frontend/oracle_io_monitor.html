@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Oracle I/O Monitor — Demo</title>
+<style>
+:root{
+  --bg:#0B0E14; --panel:#131A24; --panel2:#0F141C; --line:#1F2733;
+  --text:#E6E9EF; --muted:#7C8696; --cyan:#4FD1C5; --amber:#F5A623; --red:#E5484D;
+  --mono:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
+  color-scheme: dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--text); font-family:var(--sans);
+  padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 20px 40px}
+.topbar{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  padding:14px 18px;background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:16px;
+  flex-wrap:wrap;
+}
+.topbar h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
+.topbar .sub{color:var(--muted);font-size:12.5px;margin-top:2px}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:5px 10px;border-radius:999px;
+  background:rgba(79,209,197,.12);color:var(--cyan);border:1px solid rgba(79,209,197,.3);
+}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:var(--cyan)}
+.tabs{display:flex;gap:6px}
+.tab{
+  font-size:13px;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);
+  color:var(--muted);cursor:pointer;font-family:var(--sans);
+}
+.tab.active{color:var(--text);border-color:#334155;background:#171F2B}
+
+.grid{display:grid;grid-template-columns:1.5fr 1fr;gap:16px}
+@media (max-width:860px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.card h2{font-size:13px;margin:0 0 4px;font-weight:600}
+.card .desc{font-size:12px;color:var(--muted);margin:0 0 12px}
+
+svg text{font-family:var(--sans)}
+.node-label{fill:var(--text);font-size:11px}
+.node-sub{fill:var(--muted);font-size:9.5px;font-family:var(--mono)}
+.flow-dot{filter:drop-shadow(0 0 3px currentColor)}
+
+.wait-row{display:grid;grid-template-columns:120px 1fr 64px;align-items:center;gap:10px;margin-bottom:10px}
+.wait-name{font-size:12px}
+.wait-bar-bg{height:10px;background:var(--panel2);border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+.wait-bar{height:100%;border-radius:6px;transition:width .5s ease}
+.wait-val{font-family:var(--mono);font-size:11px;color:var(--muted);text-align:right}
+
+.alert-box{
+  display:none;border-radius:8px;padding:10px 12px;font-size:12px;margin-bottom:12px;
+  border:1px solid rgba(229,72,77,.4);background:rgba(229,72,77,.1);color:#ffb4b4;
+}
+.alert-box.show{display:block}
+
+.timeline{position:relative;height:54px;margin:8px 0 6px}
+.timeline-track{position:absolute;top:24px;left:0;right:0;height:3px;background:var(--line);border-radius:3px}
+.timeline-fill{position:absolute;top:24px;left:0;height:3px;background:var(--cyan);border-radius:3px}
+.incident-mark{
+  position:absolute;top:16px;width:9px;height:9px;border-radius:50%;background:var(--amber);
+  border:2px solid var(--panel);cursor:pointer;transform:translateX(-50%);
+}
+.incident-mark.crit{background:var(--red)}
+.timeline-handle{
+  position:absolute;top:18px;width:15px;height:15px;border-radius:50%;background:var(--text);
+  transform:translateX(-50%);cursor:grab;box-shadow:0 0 0 3px rgba(230,233,239,.15);
+}
+input[type=range]{width:100%;accent-color:var(--cyan)}
+.playback-row{display:flex;align-items:center;gap:10px;margin-top:4px}
+.playback-row button{
+  background:#171F2B;border:1px solid var(--line);color:var(--text);border-radius:7px;
+  padding:7px 12px;font-size:12px;cursor:pointer;font-family:var(--sans);
+}
+.playback-row button:hover{border-color:#3a4555}
+.time-label{font-family:var(--mono);font-size:11px;color:var(--muted);min-width:132px}
+
+.replay-detail{
+  font-size:12px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);
+  border-radius:8px;padding:10px 12px;margin-top:10px;line-height:1.6;
+}
+.replay-detail b{color:var(--text)}
+.sev-tag{font-family:var(--mono);font-size:10.5px;padding:1px 6px;border-radius:4px;margin-right:6px}
+.sev-tag.crit{background:rgba(229,72,77,.18);color:#ff9a9a}
+.sev-tag.warn{background:rgba(245,166,35,.18);color:#ffcb7a}
+
+.gauge-wrap{display:flex;align-items:center;gap:18px}
+.gauge-num{font-family:var(--mono);font-size:30px;font-weight:600}
+.gauge-sub{font-size:11.5px;color:var(--muted)}
+.forecast-note{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.55}
+.forecast-note b{color:var(--text)}
+
+.kpi-row{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
+.kpi{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.kpi .v{font-family:var(--mono);font-size:17px}
+.kpi .l{font-size:10.5px;color:var(--muted);margin-top:2px}
+.rewrite-item{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px;background:var(--panel2)}
+.rewrite-item.best{border-color:rgba(79,209,197,.5);background:rgba(79,209,197,.06)}
+.rewrite-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.rewrite-title{font-size:12.5px;font-weight:600}
+.badge-best{font-size:10px;background:rgba(79,209,197,.18);color:var(--cyan);padding:2px 8px;border-radius:999px}
+.rewrite-sql{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:pre-wrap;margin:6px 0;line-height:1.5}
+.rewrite-metrics{display:flex;gap:18px;font-size:11px;color:var(--muted)}
+.rewrite-metrics b{color:var(--text);font-family:var(--mono)}
+.sql-orig{font-family:var(--mono);font-size:11.5px;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;white-space:pre-wrap;margin-bottom:14px;line-height:1.5}
+.cap-feed{max-height:220px;overflow-y:auto;border:1px solid var(--line);border-radius:8px}
+.cap-row{display:grid;grid-template-columns:70px 1fr 90px 70px;gap:8px;padding:7px 10px;font-size:11px;border-bottom:1px solid var(--line);align-items:center}
+.cap-row:last-child{border-bottom:none}
+.cap-row .pid{font-family:var(--mono);color:var(--cyan)}
+.cap-row .prog{color:var(--muted)}
+.cap-row .met{font-family:var(--mono);text-align:right;color:var(--text)}
+.idx-card{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px;background:var(--panel2)}
+.idx-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px}
+.idx-name{font-family:var(--mono);color:var(--cyan)}
+.idx-bars{display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--muted)}
+.idx-bar-bg{flex:1;height:8px;background:#0F141C;border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.idx-bar{height:100%;border-radius:5px}
+.section-label{font-size:11.5px;color:var(--muted);margin:14px 0 8px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <div>
+      <h1>Oracle I/O Monitor <span style="color:var(--muted);font-weight:400">— Demo</span></h1>
+      <div class="sub">Instance: CDBIMS · cdbims1 · dữ liệu mô phỏng, không kết nối DB thật</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px">
+      <span class="pill" id="statusPill"><span class="dot"></span><span id="statusText">Bình thường</span></span>
+      <div class="tabs">
+        <button class="tab active" id="tabLive">Thời gian thực</button>
+        <button class="tab" id="tabRewrite">SQL Rewrite</button>
+        <button class="tab" id="tabIndex">Index Analyzer</button>
+        <button class="tab" id="tabReplay">Replay lịch sử</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="liveView">
+  <div class="kpi-row">
+    <div class="kpi"><div class="v" id="kpiIops">—</div><div class="l">IOPS (đọc+ghi)</div></div>
+    <div class="kpi"><div class="v" id="kpiLat">—</div><div class="l">Avg I/O latency (ms)</div></div>
+    <div class="kpi"><div class="v" id="kpiSess">—</div><div class="l">Active sessions</div></div>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>Sơ đồ dòng chảy I/O</h2>
+        <p class="desc">Luồng request thời gian thực qua các thành phần instance. Hạt sáng = request đang xử lý; màu phản ánh mức độ chờ (wait class).</p>
+        <div id="alertFlow" class="alert-box">⚠ Phát hiện nghẽn tại <b id="alertNode">—</b> — thời gian chờ vượt ngưỡng cấu hình.</div>
+        <svg id="flowSvg" viewBox="0 0 640 220" style="width:100%;height:auto"></svg>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>Phát hiện nghẽn (Bottleneck)</h2>
+        <p class="desc">Top wait events, tự động tô đỏ khi vượt ngưỡng.</p>
+        <div id="waitList"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="replayCard" style="display:none">
+    <h2>Replay hoạt động lịch sử</h2>
+    <p class="desc">Kéo thanh trượt hoặc bấm nút phát để xem lại trạng thái hệ thống tại một thời điểm trong quá khứ. Chấm vàng/đỏ là sự cố đã ghi nhận.</p>
+    <div class="timeline" id="timelineWrap">
+      <div class="timeline-track"></div>
+      <div class="timeline-fill" id="timelineFill"></div>
+      <div class="timeline-handle" id="timelineHandle"></div>
+    </div>
+    <input type="range" id="timelineRange" min="0" max="1439" value="0" style="opacity:0;position:absolute;pointer-events:none">
+    <div class="playback-row">
+      <button id="btnPlay">▶ Phát</button>
+      <button id="btnJumpPrev">⟵ Sự cố trước</button>
+      <button id="btnJumpNext">Sự cố sau ⟶</button>
+      <span class="time-label" id="timeLabel">00:00 (hôm qua)</span>
+    </div>
+    <div class="replay-detail" id="replayDetail">Chọn một thời điểm trên thanh trượt để xem chi tiết trạng thái hệ thống lúc đó.</div>
+  </div>
+
+  <div class="card">
+    <h2>Chẩn đoán dự báo (Predictive)</h2>
+    <p class="desc">Ngoại suy xu hướng tải I/O 2 giờ gần nhất để ước tính rủi ro nghẽn sắp tới.</p>
+    <div class="gauge-wrap">
+      <div>
+        <div class="gauge-num" id="riskNum" style="color:var(--cyan)">—</div>
+        <div class="gauge-sub">Điểm rủi ro (0–100)</div>
+      </div>
+      <svg width="220" height="60" id="trendSvg" viewBox="0 0 220 60"></svg>
+    </div>
+    <div class="forecast-note" id="forecastNote"></div>
+  </div>
+  </div>
+
+  <div class="card" id="rewriteView" style="display:none">
+    <h2>SQL Rewrite & so sánh chi phí</h2>
+    <p class="desc">Sinh các phương án viết lại tương đương logic, so sánh Cost (optimizer) và Elapsed time, không thay đổi kết quả trả về.</p>
+    <div class="sql-orig" id="origSql"></div>
+    <button id="btnGenRewrite" style="background:#171F2B;border:1px solid var(--line);color:var(--text);border-radius:7px;padding:7px 14px;font-size:12px;cursor:pointer;font-family:var(--sans);margin-bottom:14px">⟳ Sinh phương án khác</button>
+    <div id="rewriteList"></div>
+  </div>
+
+  <div class="card" id="indexView" style="display:none">
+    <h2>Index Analyzer</h2>
+    <p class="desc">Bắt câu lệnh SQL theo thời gian thực từ các ứng dụng client và mô phỏng tác động nếu tạo chỉ mục đề xuất (what-if).</p>
+    <div class="section-label">SQL đang bắt theo thời gian thực</div>
+    <div class="cap-feed" id="capFeed"></div>
+    <div class="section-label">Đề xuất chỉ mục (mô phỏng tác động)</div>
+    <div id="idxList"></div>
+  </div>
+
+</div>
+
+<script>
+// ---------- Trạng thái mô phỏng ----------
+const NS="http://www.w3.org/2000/svg";
+const waitEvents=[
+  {name:'db file sequential read', color:'cyan', base:8, threshold:35},
+  {name:'log file sync', color:'cyan', base:6, threshold:30},
+  {name:'db file scattered read', color:'cyan', base:4, threshold:25},
+  {name:'buffer busy waits', color:'cyan', base:3, threshold:20},
+  {name:'direct path read', color:'cyan', base:2, threshold:18},
+];
+let bottleneckOn=false, tick=0;
+const history=[]; // {t, iops, lat, sess, incident}
+const incidents=[];
+
+function rand(a,b){return a+Math.random()*(b-a)}
+
+// tạo 24h dữ liệu lịch sử giả lập (1 điểm/phút) kèm 4 sự cố
+for(let m=0;m<1440;m++){
+  let base=120+40*Math.sin(m/90);
+  let lat=6+2*Math.sin(m/60);
+  let inc=null;
+  if([310,620,980,1260].includes(m)){
+    base+=300; lat+=55;
+    inc={sev: m===980?'crit':'warn', title: m===980?'DBW chết / instance abort':'Spike IOPS bất thường',
+         note: m===980?'Tiến trình DBWn bị OS kill do thiếu RAM, PMON terminate instance (ORA-00471).':'Tải I/O tăng đột biến do batch job, latency vượt ngưỡng cảnh báo.'};
+    incidents.push({m,...inc});
+  }
+  history.push({m, iops:Math.max(20,base+rand(-15,15)), lat:Math.max(2,lat+rand(-1,1)), sess:Math.round(40+20*Math.sin(m/140)+rand(-5,5)), incident:inc});
+}
+
+// ---------- SVG sơ đồ dòng chảy ----------
+const svg=document.getElementById('flowSvg');
+const nodes=[
+  {id:'client', x:40, y:110, label:'Client / App', sub:'IMSWEBAPI, W3WP'},
+  {id:'listener', x:190, y:110, label:'Listener', sub:'TNS :1521'},
+  {id:'instance', x:340, y:60, label:'Instance (SGA)', sub:'buffer cache'},
+  {id:'redo', x:340, y:170, label:'LGWR', sub:'redo log'},
+  {id:'datafile', x:560, y:60, label:'Datafiles', sub:'ASM +DATA'},
+  {id:'archive', x:560, y:170, label:'Archive dest', sub:'FRA'},
+];
+const edges=[['client','listener'],['listener','instance'],['instance','redo'],['instance','datafile'],['redo','archive']];
+
+function drawStatic(){
+  svg.innerHTML='';
+  edges.forEach(([a,b])=>{
+    const n1=nodes.find(n=>n.id===a), n2=nodes.find(n=>n.id===b);
+    const line=document.createElementNS(NS,'line');
+    line.setAttribute('x1',n1.x);line.setAttribute('y1',n1.y);
+    line.setAttribute('x2',n2.x);line.setAttribute('y2',n2.y);
+    line.setAttribute('stroke','#1F2733');line.setAttribute('stroke-width','2');
+    svg.appendChild(line);
+  });
+  nodes.forEach(n=>{
+    const g=document.createElementNS(NS,'g');
+    const rect=document.createElementNS(NS,'rect');
+    rect.setAttribute('x',n.x-46);rect.setAttribute('y',n.y-18);
+    rect.setAttribute('width',92);rect.setAttribute('height',36);rect.setAttribute('rx',8);
+    rect.setAttribute('fill','#0F141C');rect.setAttribute('stroke','#1F2733');rect.id='rect-'+n.id;
+    g.appendChild(rect);
+    const t1=document.createElementNS(NS,'text');
+    t1.setAttribute('x',n.x);t1.setAttribute('y',n.y-2);t1.setAttribute('text-anchor','middle');
+    t1.setAttribute('class','node-label');t1.textContent=n.label;
+    g.appendChild(t1);
+    const t2=document.createElementNS(NS,'text');
+    t2.setAttribute('x',n.x);t2.setAttribute('y',n.y+12);t2.setAttribute('text-anchor','middle');
+    t2.setAttribute('class','node-sub');t2.textContent=n.sub;
+    g.appendChild(t2);
+    svg.appendChild(g);
+  });
+  for(let i=0;i<6;i++){
+    const dot=document.createElementNS(NS,'circle');
+    dot.setAttribute('r',3.2);dot.setAttribute('class','flow-dot');dot.id='dot-'+i;
+    dot.setAttribute('fill','#4FD1C5');
+    svg.appendChild(dot);
+  }
+}
+drawStatic();
+
+function animateFlow(){
+  const t=performance.now()/1000;
+  for(let i=0;i<6;i++){
+    const e=edges[i%edges.length];
+    const n1=nodes.find(n=>n.id===e[0]), n2=nodes.find(n=>n.id===e[1]);
+    const prog=((t*0.4)+i*0.17)%1;
+    const x=n1.x+(n2.x-n1.x)*prog, y=n1.y+(n2.y-n1.y)*prog;
+    const dot=document.getElementById('dot-'+i);
+    if(dot){dot.setAttribute('cx',x);dot.setAttribute('cy',y);
+      dot.setAttribute('fill', bottleneckOn && e[1]==='instance' ? '#E5484D' : '#4FD1C5');}
+  }
+  requestAnimationFrame(animateFlow);
+}
+animateFlow();
+
+// ---------- Panel Bottleneck ----------
+const waitList=document.getElementById('waitList');
+function renderWaits(){
+  waitList.innerHTML='';
+  waitEvents.forEach(w=>{
+    let v=w.base+rand(-1.5,1.5);
+    if(bottleneckOn && w.name==='log file sync') v=w.threshold+rand(5,20);
+    const pct=Math.min(100, v/ (w.threshold*1.3) *100);
+    const crit=v>=w.threshold;
+    const row=document.createElement('div');
+    row.className='wait-row';
+    row.innerHTML=`<div class="wait-name">${w.name}</div>
+      <div class="wait-bar-bg"><div class="wait-bar" style="width:${pct}%;background:${crit?'var(--red)':'var(--cyan)'}"></div></div>
+      <div class="wait-val">${v.toFixed(1)} ms</div>`;
+    waitList.appendChild(row);
+  });
+}
+renderWaits();
+
+// ---------- KPI + mô phỏng sự kiện nghẽn ngẫu nhiên ----------
+function tickLive(){
+  tick++;
+  const iops=Math.round(130+40*Math.sin(tick/20)+rand(-10,10));
+  const lat=(6+rand(-1,1)+(bottleneckOn?30:0)).toFixed(1);
+  const sess=Math.round(45+rand(-5,5));
+  document.getElementById('kpiIops').textContent=iops;
+  document.getElementById('kpiLat').textContent=lat;
+  document.getElementById('kpiSess').textContent=sess;
+
+  if(tick%50===0){ bottleneckOn = Math.random()<0.3; }
+  const alertBox=document.getElementById('alertFlow');
+  const pill=document.getElementById('statusPill');
+  const statusText=document.getElementById('statusText');
+  if(bottleneckOn){
+    alertBox.classList.add('show');
+    document.getElementById('alertNode').textContent='Instance (SGA) — log file sync';
+    pill.style.background='rgba(229,72,77,.12)'; pill.style.borderColor='rgba(229,72,77,.4)'; pill.style.color='#ff9a9a';
+    pill.querySelector('.dot').style.background='#E5484D';
+    statusText.textContent='Phát hiện nghẽn';
+  } else {
+    alertBox.classList.remove('show');
+    pill.style.background='rgba(79,209,197,.12)'; pill.style.borderColor='rgba(79,209,197,.3)'; pill.style.color='var(--cyan)';
+    pill.querySelector('.dot').style.background='var(--cyan)';
+    statusText.textContent='Bình thường';
+  }
+  renderWaits();
+
+  // dự báo
+  const recent=history.slice(Math.max(0,1400),1440).map(h=>h.iops);
+  const avg=recent.reduce((a,b)=>a+b,0)/recent.length;
+  const trend=(recent[recent.length-1]-recent[0])/recent.length;
+  const risk=Math.max(3,Math.min(96, Math.round((bottleneckOn?60:20)+trend*2+rand(-3,3))));
+  document.getElementById('riskNum').textContent=risk;
+  document.getElementById('riskNum').style.color= risk>70?'var(--red)':risk>40?'var(--amber)':'var(--cyan)';
+  document.getElementById('forecastNote').innerHTML=
+    `Xu hướng IOPS trung bình 2 giờ gần nhất: <b>${avg.toFixed(0)}</b>, độ dốc ${trend>=0?'tăng':'giảm'} nhẹ.
+     ${risk>70?'<b style="color:var(--red)">Rủi ro cao</b> — khuyến nghị kiểm tra connection pool và bộ nhớ trước khi xảy ra nghẽn.':
+       risk>40?'<b style="color:var(--amber)">Rủi ro trung bình</b> — theo dõi thêm wait event log file sync.':
+       'Rủi ro thấp, hệ thống đang ổn định.'}`;
+  drawTrend();
+}
+function drawTrend(){
+  const s=document.getElementById('trendSvg'); s.innerHTML='';
+  const pts=history.slice(1320,1440).map(h=>h.iops);
+  const max=Math.max(...pts), min=Math.min(...pts);
+  const path=pts.map((v,i)=>`${i===0?'M':'L'} ${i*(220/(pts.length-1))} ${50-((v-min)/(max-min||1))*42}`).join(' ');
+  const p=document.createElementNS(NS,'path'); p.setAttribute('d',path);
+  p.setAttribute('fill','none'); p.setAttribute('stroke','#4FD1C5'); p.setAttribute('stroke-width','2');
+  s.appendChild(p);
+}
+setInterval(tickLive,900); tickLive();
+
+// ---------- Tabs ----------
+const tabLive=document.getElementById('tabLive'), tabReplay=document.getElementById('tabReplay'), tabRewrite=document.getElementById('tabRewrite'), tabIndex=document.getElementById('tabIndex');
+const replayCard=document.getElementById('replayCard'), liveView=document.getElementById('liveView'), rewriteView=document.getElementById('rewriteView'), indexView=document.getElementById('indexView');
+const allTabs=[tabLive,tabRewrite,tabIndex,tabReplay];
+function showView(tab,view){
+  allTabs.forEach(t=>t.classList.remove('active'));
+  tab.classList.add('active');
+  [liveView,rewriteView,indexView,replayCard].forEach(v=>v.style.display='none');
+  view.style.display='block';
+}
+tabLive.onclick=()=>showView(tabLive, liveView);
+tabRewrite.onclick=()=>{showView(tabRewrite, rewriteView); if(!document.getElementById('rewriteList').children.length) genRewrites();};
+tabIndex.onclick=()=>showView(tabIndex, indexView);
+tabReplay.onclick=()=>{showView(tabReplay, replayCard); renderTimeline();};
+
+// ---------- Replay ----------
+const range=document.getElementById('timelineRange');
+const fill=document.getElementById('timelineFill');
+const handle=document.getElementById('timelineHandle');
+const wrap=document.getElementById('timelineWrap');
+const timeLabel=document.getElementById('timeLabel');
+const detail=document.getElementById('replayDetail');
+let playing=false, playTimer=null;
+
+function minToLabel(m){
+  const h=String(Math.floor(m/60)).padStart(2,'0'), mm=String(m%60).padStart(2,'0');
+  return `${h}:${mm} (hôm qua)`;
+}
+function renderTimeline(){
+  wrap.querySelectorAll('.incident-mark').forEach(e=>e.remove());
+  incidents.forEach(inc=>{
+    const pct=inc.m/1439*100;
+    const dot=document.createElement('div');
+    dot.className='incident-mark'+(inc.sev==='crit'?' crit':'');
+    dot.style.left=pct+'%';
+    dot.title=inc.title;
+    dot.onclick=()=>{range.value=inc.m; updateReplay();};
+    wrap.appendChild(dot);
+  });
+  updateReplay();
+}
+function updateReplay(){
+  const m=parseInt(range.value);
+  const pct=m/1439*100;
+  fill.style.width=pct+'%';
+  handle.style.left=pct+'%';
+  timeLabel.textContent=minToLabel(m);
+  const h=history[m];
+  const nearInc=incidents.find(i=>Math.abs(i.m-m)<3);
+  if(nearInc){
+    detail.innerHTML=`<span class="sev-tag ${nearInc.sev}">${nearInc.sev==='crit'?'NGHIÊM TRỌNG':'CẢNH BÁO'}</span><b>${nearInc.title}</b><br>${nearInc.note}<br>IOPS: <b>${h.iops.toFixed(0)}</b> · Latency: <b>${h.lat.toFixed(1)} ms</b> · Active sessions: <b>${h.sess}</b>`;
+  } else {
+    detail.innerHTML=`Thời điểm ${minToLabel(m)} — IOPS: <b>${h.iops.toFixed(0)}</b> · Latency: <b>${h.lat.toFixed(1)} ms</b> · Active sessions: <b>${h.sess}</b>. Không có sự cố ghi nhận gần thời điểm này.`;
+  }
+}
+range.addEventListener('input',updateReplay);
+document.getElementById('btnPlay').onclick=(e)=>{
+  playing=!playing;
+  e.target.textContent=playing?'⏸ Tạm dừng':'▶ Phát';
+  if(playing){
+    playTimer=setInterval(()=>{
+      let v=parseInt(range.value)+3;
+      if(v>1439){v=0;}
+      range.value=v; updateReplay();
+    },120);
+  } else clearInterval(playTimer);
+};
+document.getElementById('btnJumpNext').onclick=()=>{
+  const m=parseInt(range.value);
+  const nxt=incidents.find(i=>i.m>m) || incidents[0];
+  range.value=nxt.m; updateReplay();
+};
+document.getElementById('btnJumpPrev').onclick=()=>{
+  const m=parseInt(range.value);
+  const prevs=incidents.filter(i=>i.m<m);
+  const prv=prevs.length?prevs[prevs.length-1]:incidents[incidents.length-1];
+  range.value=prv.m; updateReplay();
+};
+
+// ---------- SQL Rewrite module ----------
+const origSqlText = `SELECT u.user_id, u.username, d.data_type, d.purpose
+FROM common.ctl_data_uses d, iamgateway_uat.user_entity u
+WHERE d.user_id = u.user_id
+  AND d.status = 'ACTIVE'
+ORDER BY d.created_date DESC;`;
+document.getElementById('origSql').textContent = origSqlText;
+function genRewrites(){
+  const variants = [
+    {title:'Bản gốc (như hiện tại)', sql: origSqlText, cost: 820+Math.round(rand(-30,30)), elapsed: 400+Math.round(rand(-20,20)), gets: 12000+Math.round(rand(-500,500)), best:false},
+    {title:'Rewrite A — ANSI JOIN + lọc sớm', sql: `SELECT u.user_id, u.username, d.data_type, d.purpose\nFROM common.ctl_data_uses d\nJOIN iamgateway_uat.user_entity u ON u.user_id = d.user_id\nWHERE d.status = 'ACTIVE'\nORDER BY d.created_date DESC;`, cost: 390+Math.round(rand(-20,20)), elapsed: 175+Math.round(rand(-15,15)), gets: 5200+Math.round(rand(-300,300)), best:false},
+    {title:'Rewrite B — EXISTS thay JOIN', sql: `SELECT d.user_id, d.data_type, d.purpose\nFROM common.ctl_data_uses d\nWHERE d.status = 'ACTIVE'\n  AND EXISTS (SELECT 1 FROM iamgateway_uat.user_entity u WHERE u.user_id = d.user_id)\nORDER BY d.created_date DESC;`, cost: 600+Math.round(rand(-25,25)), elapsed: 285+Math.round(rand(-15,15)), gets: 8100+Math.round(rand(-300,300)), best:false},
+    {title:'Rewrite C — ANSI JOIN + index hint', sql: `SELECT /*+ INDEX(d IDX_CTL_DATA_USER_STATUS) */ u.user_id, u.username, d.data_type, d.purpose\nFROM common.ctl_data_uses d\nJOIN iamgateway_uat.user_entity u ON u.user_id = d.user_id\nWHERE d.status = 'ACTIVE'\nORDER BY d.created_date DESC;`, cost: 180+Math.round(rand(-15,15)), elapsed: 95+Math.round(rand(-10,10)), gets: 2100+Math.round(rand(-150,150)), best:true},
+  ];
+  const list=document.getElementById('rewriteList');
+  list.innerHTML='';
+  variants.forEach(v=>{
+    const el=document.createElement('div');
+    el.className='rewrite-item'+(v.best?' best':'');
+    el.innerHTML=`<div class="rewrite-head"><span class="rewrite-title">${v.title}</span>${v.best?'<span class="badge-best">Đề xuất</span>':''}</div>
+      <div class="rewrite-sql">${v.sql}</div>
+      <div class="rewrite-metrics"><span>Cost: <b>${v.cost}</b></span><span>Elapsed: <b>${v.elapsed} ms</b></span><span>Buffer gets: <b>${v.gets.toLocaleString()}</b></span></div>`;
+    list.appendChild(el);
+  });
+}
+document.getElementById('btnGenRewrite').onclick=genRewrites;
+
+// ---------- Index Analyzer module ----------
+const capPrograms=['IMSWEBAPI.DLL','W3WP.EXE','JDBC THIN CLIENT','TOAD.EXE'];
+const capSqlSamples=[
+  {sql:'SELECT ... FROM common.ctl_data_uses WHERE user_id=:1'},
+  {sql:'SELECT ... FROM iamgateway_uat.user_entity WHERE username=:1'},
+  {sql:'UPDATE common.ctl_data_uses SET status=:1 WHERE id=:2'},
+  {sql:'SELECT ... FROM common.credential WHERE user_id=:1'},
+];
+let capRows=[];
+function pushCapRow(){
+  const s=capSqlSamples[Math.floor(Math.random()*capSqlSamples.length)];
+  const row={sid:'3'+Math.floor(Math.random()*90000+10000), prog:capPrograms[Math.floor(Math.random()*capPrograms.length)],
+             sql:s.sql, exec:Math.round(rand(1,40)), elapsed:Math.round(rand(2,180))};
+  capRows.unshift(row);
+  capRows=capRows.slice(0,12);
+  renderCapFeed();
+}
+function renderCapFeed(){
+  const feed=document.getElementById('capFeed');
+  feed.innerHTML=capRows.map(r=>`<div class="cap-row"><span class="pid">${r.sid}</span><span class="prog">${r.sql}<br><span style="color:var(--muted)">${r.prog}</span></span><span class="met">${r.exec} exec</span><span class="met">${r.elapsed} ms</span></div>`).join('');
+}
+function renderIdxCandidates(){
+  const idx=[
+    {name:'IDX_CTL_DATA_USER_STATUS', table:'COMMON.CTL_DATA_USES', cols:'(user_id, status)', before:820, after:180, pct:78},
+    {name:'IDX_USER_ENTITY_UID', table:'IAMGATEWAY_UAT.USER_ENTITY', cols:'(user_id)', before:410, after:245, pct:40},
+    {name:'IDX_CREDENTIAL_USERID', table:'COMMON.CREDENTIAL', cols:'(user_id)', before:560, after:205, pct:63},
+  ];
+  const list=document.getElementById('idxList');
+  list.innerHTML=idx.map(i=>`<div class="idx-card">
+    <div class="idx-head"><span class="idx-name">${i.name}</span><span style="color:var(--muted)">${i.table} ${i.cols}</span></div>
+    <div class="idx-bars"><span style="width:38px">Trước</span><div class="idx-bar-bg"><div class="idx-bar" style="width:100%;background:var(--muted)"></div></div><span style="width:40px;text-align:right">${i.before}</span></div>
+    <div class="idx-bars" style="margin-top:4px"><span style="width:38px">Sau</span><div class="idx-bar-bg"><div class="idx-bar" style="width:${100-i.pct}%;background:var(--cyan)"></div></div><span style="width:40px;text-align:right">${i.after}</span></div>
+    <div style="font-size:11px;color:var(--cyan);margin-top:6px">Giảm ~${i.pct}% cost ước tính (what-if, chưa tạo thật)</div>
+  </div>`).join('');
+}
+for(let i=0;i<5;i++) pushCapRow();
+renderIdxCandidates();
+setInterval(pushCapRow, 1400);
+</script>
+</body>
+</html>

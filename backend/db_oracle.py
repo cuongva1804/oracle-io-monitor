@@ -1,0 +1,117 @@
+"""
+Kết nối Oracle bằng python-oracledb (thin mode, không cần Oracle Client).
+pip install python-oracledb
+"""
+import oracledb
+import logging
+from config import ORACLE_USER, ORACLE_PASSWORD, ORACLE_DSN, ORACLE_POOL_MIN, ORACLE_POOL_MAX
+
+log = logging.getLogger("oracle_monitor.db_oracle")
+
+_pool: oracledb.ConnectionPool | None = None
+
+
+def init_pool():
+    global _pool
+    if _pool is None:
+        _pool = oracledb.create_pool(
+            user=ORACLE_USER,
+            password=ORACLE_PASSWORD,
+            dsn=ORACLE_DSN,
+            min=ORACLE_POOL_MIN,
+            max=ORACLE_POOL_MAX,
+            increment=1,
+        )
+        log.info("Oracle connection pool initialized: %s", ORACLE_DSN)
+    return _pool
+
+
+def _fetch_all(sql: str, params: dict | None = None) -> list[dict]:
+    pool = init_pool()
+    with pool.acquire() as conn:
+        cur = conn.cursor()
+        cur.execute(sql, params or {})
+        cols = [c[0].lower() for c in cur.description]
+        return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+# ---------------------------------------------------------------
+# Các hàm tương ứng với từng mục trong oracle_queries.sql
+# ---------------------------------------------------------------
+
+def get_iostat_summary() -> dict:
+    rows = _fetch_all("""
+        SELECT
+          SUM(small_read_reqs + large_read_reqs)  AS total_reads,
+          SUM(small_write_reqs + large_write_reqs) AS total_writes,
+          ROUND(SUM(small_read_megabytes + large_read_megabytes), 2)  AS read_mb,
+          ROUND(SUM(small_write_megabytes + large_write_megabytes), 2) AS write_mb
+        FROM v$iostat_file
+        WHERE filetype_name IN ('Data File', 'Log File')
+    """)
+    return rows[0] if rows else {}
+
+
+def get_sysstat_counters() -> dict:
+    """Trả về counter TÍCH LŨY — collector.py tự tính delta giữa 2 lần gọi."""
+    rows = _fetch_all("""
+        SELECT name, value FROM v$sysstat
+        WHERE name IN ('physical reads','physical writes',
+                        'physical read total bytes','physical write total bytes')
+    """)
+    return {r["name"]: r["value"] for r in rows}
+
+
+def get_active_session_count() -> int:
+    rows = _fetch_all("""
+        SELECT COUNT(*) AS c FROM v$session WHERE status='ACTIVE' AND type='USER'
+    """)
+    return rows[0]["c"] if rows else 0
+
+
+def get_session_flow() -> list[dict]:
+    """Dữ liệu cho sơ đồ dòng chảy I/O: session hiện tại + wait_class."""
+    return _fetch_all("""
+        SELECT s.sid, s.username, s.program, s.machine, s.status,
+               s.event AS current_wait_event, s.wait_class, s.seconds_in_wait
+        FROM v$session s
+        WHERE s.type = 'USER'
+        ORDER BY s.wait_class, s.seconds_in_wait DESC
+    """)
+
+
+def get_wait_events_cumulative() -> list[dict]:
+    """TÍCH LŨY từ startup — collector.py tự trừ giữa 2 lần poll để ra tốc độ."""
+    return _fetch_all("""
+        SELECT event, total_waits, time_waited, wait_class
+        FROM v$system_event
+        WHERE wait_class NOT IN ('Idle','System I/O')
+        ORDER BY time_waited DESC
+        FETCH FIRST 15 ROWS ONLY
+    """)
+
+
+def get_top_sql(limit: int = 20) -> list[dict]:
+    return _fetch_all("""
+        SELECT sql_id, sql_text, executions,
+               ROUND(elapsed_time / NULLIF(executions,0) / 1000, 2) AS avg_elapsed_ms,
+               buffer_gets, parsing_schema_name
+        FROM v$sql
+        WHERE parsing_schema_name NOT IN ('SYS','SYSTEM')
+        ORDER BY last_active_time DESC
+        FETCH FIRST :lim ROWS ONLY
+    """, {"lim": limit})
+
+
+def explain_cost(sql_text: str, statement_id: str) -> int | None:
+    """Chạy EXPLAIN PLAN cho 1 câu SQL, trả về cost. Dùng cho module SQL Rewrite."""
+    pool = init_pool()
+    with pool.acquire() as conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM plan_table WHERE statement_id = :sid", {"sid": statement_id})
+        cur.execute(f"EXPLAIN PLAN SET STATEMENT_ID = :sid FOR {sql_text}", {"sid": statement_id})
+        cur.execute("SELECT cost FROM plan_table WHERE statement_id = :sid AND id = 0",
+                     {"sid": statement_id})
+        row = cur.fetchone()
+        conn.commit()
+        return row[0] if row else None
