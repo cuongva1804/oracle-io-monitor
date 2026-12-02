@@ -1,5 +1,5 @@
 """
-Mục 4: So sánh và đồng bộ Schema/Dữ liệu giữa 2+ CSDL, hoặc so với baseline snapshot offline.
+Mục 4: So sánh và đồng bộ Schema/Dữ liệu giữa 2+ CSDL, hoặc với baseline snapshot offline.
 
 - Schema compare: lấy DDL qua DBMS_METADATA rồi text-diff (không cần Change Management
   Pack — DBMS_COMPARISON có license riêng nên tránh dùng để bản demo chạy được ngay).
@@ -10,9 +10,11 @@ Mục 4: So sánh và đồng bộ Schema/Dữ liệu giữa 2+ CSDL, hoặc so 
 """
 import json
 import difflib
+from datetime import datetime, timezone
+
 import connections
 import object_manager
-import db_timeseries as ts
+import db_store as ts
 
 
 # ---------------------------------------------------------------
@@ -98,25 +100,24 @@ def create_snapshot(target: str, schema: str, snapshot_name: str) -> int:
         except Exception:
             continue
 
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO monitor.schema_snapshots (name, schema_name, source_target, ddl_map) "
-            "VALUES (%s,%s,%s,%s) RETURNING id",
-            (snapshot_name, schema, target, json.dumps(ddl_map)),
+    with ts.get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO schema_snapshots (name, schema_name, source_target, ddl_map, created_at) VALUES (?,?,?,?,?)",
+            (snapshot_name, schema, target, json.dumps(ddl_map), datetime.now(timezone.utc).isoformat()),
         )
-        return cur.fetchone()[0]
+        return cur.lastrowid
 
 
 def compare_with_snapshot(target: str, schema: str, snapshot_name: str) -> dict:
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute("SELECT ddl_map FROM monitor.schema_snapshots WHERE name=%s ORDER BY created_at DESC LIMIT 1",
-                    (snapshot_name,))
+    with ts.get_conn() as conn:
+        cur = conn.execute(
+            "SELECT ddl_map FROM schema_snapshots WHERE name=? ORDER BY created_at DESC LIMIT 1",
+            (snapshot_name,),
+        )
         row = cur.fetchone()
         if not row:
             raise ValueError(f"Snapshot '{snapshot_name}' không tồn tại")
-        baseline = row[0]
+        baseline = json.loads(row["ddl_map"])
 
     current_objs = connections.run_query(
         target, "SELECT object_name, object_type FROM all_objects WHERE owner=:s",

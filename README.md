@@ -35,6 +35,7 @@ kèm đối chiếu chi tiết mục nào đã làm, mục nào chưa.
 
 ## Bảo mật
 
-- Không commit file `.env` chứa mật khẩu Oracle/Postgres (`.gitignore` đã loại trừ).
+- Không commit file `.env` chứa mật khẩu Oracle, hay file `monitor.db` (SQLite,
+  có thể chứa dữ liệu nhạy cảm như kết nối/job/audit) — cả hai đã có trong `.gitignore`.
 - User Oracle dùng cho collector (`monitor_ro`) chỉ có quyền đọc + quyền tạo/xoá
   index thử nghiệm ở mức hạn chế — xem phần GRANT cuối `docs/oracle_queries.sql`.

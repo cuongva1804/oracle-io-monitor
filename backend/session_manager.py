@@ -6,13 +6,13 @@ Mục 6: Quản lý phiên và môi trường đa máy chủ.
   phải dùng 1 user/role riêng có quyền cao hơn, và MỌI thao tác kill phải được ghi log
   (ai bấm, lúc nào, session nào) — xem audit_kill_session().
 - RBAC riêng của công cụ: độc lập với quyền Oracle thật, quyết định ai trong tổ chức được
-  xem/thao tác CSDL nào qua giao diện này. Lưu ở Postgres (monitor.rbac_*).
+  xem/thao tác CSDL nào qua giao diện này. Lưu ở SQLite (bảng rbac_*).
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import db_oracle
-import db_timeseries as ts
+import db_store as ts
 
 log = logging.getLogger("oracle_monitor.session_manager")
 
@@ -71,24 +71,20 @@ def kill_session(sid: int, serial: int, actor: str, reason: str, immediate: bool
 
 
 def _audit_kill_session(sid: int, serial: int, actor: str, reason: str):
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO monitor.session_kill_audit (sid, serial, actor, reason, killed_at) "
-            "VALUES (%s,%s,%s,%s,%s)",
-            (sid, serial, actor, reason, datetime.utcnow()),
+    with ts.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO session_kill_audit (sid, serial, actor, reason, killed_at) VALUES (?,?,?,?,?)",
+            (sid, serial, actor, reason, datetime.now(timezone.utc).isoformat()),
         )
 
 
 def kill_audit_history(limit: int = 50) -> list[dict]:
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT sid, serial, actor, reason, killed_at FROM monitor.session_kill_audit "
-            "ORDER BY killed_at DESC LIMIT %s", (limit,),
+    with ts.get_conn() as conn:
+        cur = conn.execute(
+            "SELECT sid, serial, actor, reason, killed_at FROM session_kill_audit "
+            "ORDER BY killed_at DESC LIMIT ?", (limit,),
         )
-        cols = [d.name for d in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
+        return [dict(r) for r in cur.fetchall()]
 
 
 # ---------------------------------------------------------------
@@ -96,12 +92,11 @@ def kill_audit_history(limit: int = 50) -> list[dict]:
 # ---------------------------------------------------------------
 
 def create_user(username: str, display_name: str):
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO monitor.rbac_users (username, display_name) VALUES (%s,%s) "
-            "ON CONFLICT (username) DO UPDATE SET display_name=EXCLUDED.display_name",
-            (username, display_name),
+    with ts.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO rbac_users (username, display_name, created_at) VALUES (?,?,?) "
+            "ON CONFLICT(username) DO UPDATE SET display_name=excluded.display_name",
+            (username, display_name, datetime.now(timezone.utc).isoformat()),
         )
 
 
@@ -109,11 +104,10 @@ def grant_permission(username: str, connection_name: str, role: str):
     """role: 'viewer' (chỉ xem) | 'operator' (xem + kill session + chạy automation job) | 'admin'."""
     if role not in ("viewer", "operator", "admin"):
         raise ValueError("role phải là viewer/operator/admin")
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO monitor.rbac_permissions (username, connection_name, role) VALUES (%s,%s,%s) "
-            "ON CONFLICT (username, connection_name) DO UPDATE SET role=EXCLUDED.role",
+    with ts.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO rbac_permissions (username, connection_name, role) VALUES (?,?,?) "
+            "ON CONFLICT(username, connection_name) DO UPDATE SET role=excluded.role",
             (username, connection_name, role),
         )
 
@@ -121,24 +115,21 @@ def grant_permission(username: str, connection_name: str, role: str):
 def check_permission(username: str, connection_name: str, required_role: str) -> bool:
     """required_role: role tối thiểu cần có. Thứ tự quyền: viewer < operator < admin."""
     order = {"viewer": 0, "operator": 1, "admin": 2}
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT role FROM monitor.rbac_permissions WHERE username=%s AND connection_name=%s",
+    with ts.get_conn() as conn:
+        cur = conn.execute(
+            "SELECT role FROM rbac_permissions WHERE username=? AND connection_name=?",
             (username, connection_name),
         )
         row = cur.fetchone()
     if not row:
         return False
-    return order.get(row[0], -1) >= order.get(required_role, 99)
+    return order.get(row["role"], -1) >= order.get(required_role, 99)
 
 
 def list_permissions(username: str) -> list[dict]:
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT connection_name, role FROM monitor.rbac_permissions WHERE username=%s",
+    with ts.get_conn() as conn:
+        cur = conn.execute(
+            "SELECT connection_name, role FROM rbac_permissions WHERE username=?",
             (username,),
         )
-        cols = [d.name for d in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
+        return [dict(r) for r in cur.fetchall()]

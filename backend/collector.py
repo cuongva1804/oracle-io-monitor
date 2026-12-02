@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 
 import db_oracle
-import db_timeseries as ts
+import db_store as ts
 from config import POLL_INTERVAL_SECONDS
 
 log = logging.getLogger("oracle_monitor.collector")

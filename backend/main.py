@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import db_oracle
-import db_timeseries as ts
+import db_store as ts
 import collector
 import object_manager
 import automation_designer
@@ -30,6 +30,7 @@ _scheduler = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _scheduler
+    ts.init_db()  # tự tạo file SQLite + toàn bộ bảng nếu chưa có, không cần chạy schema.sql tay
     db_oracle.init_pool()
     _scheduler = collector.start_scheduler()
     automation_designer.init_scheduler(_scheduler)  # dùng chung scheduler cho automation jobs

@@ -2,13 +2,15 @@
 Đăng ký nhiều kết nối CSDL (đa CSDL/máy chủ) — phục vụ mục 3 (Automation Designer
 chạy trên nhiều CSDL) và mục 6 (quản lý tập trung nhiều CSDL/máy chủ).
 
-Thông tin kết nối (trừ password) lưu ở Postgres; password lưu tách riêng qua biến môi
+Thông tin kết nối (trừ password) lưu ở SQLite; password lưu tách riêng qua biến môi
 trường theo quy ước CONN_<name>_PASSWORD để không lưu plaintext trong DB.
 """
 import os
 import logging
+from datetime import datetime, timezone
+
 import oracledb
-import db_timeseries as ts
+import db_store as ts
 
 log = logging.getLogger("oracle_monitor.connections")
 
@@ -17,34 +19,28 @@ _pools: dict[str, oracledb.ConnectionPool] = {}
 
 def register_connection(name: str, dsn: str, username: str, env: str = "uat", note: str = ""):
     """Đăng ký 1 CSDL mới vào danh mục (chưa kết nối ngay)."""
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute(
-            "INSERT INTO monitor.connections (name, dsn, username, env, note) "
-            "VALUES (%s,%s,%s,%s,%s) "
-            "ON CONFLICT (name) DO UPDATE SET dsn=EXCLUDED.dsn, username=EXCLUDED.username, "
-            "env=EXCLUDED.env, note=EXCLUDED.note",
-            (name, dsn, username, env, note),
+    with ts.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO connections (name, dsn, username, env, note, created_at) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(name) DO UPDATE SET dsn=excluded.dsn, username=excluded.username, "
+            "env=excluded.env, note=excluded.note",
+            (name, dsn, username, env, note, datetime.now(timezone.utc).isoformat()),
         )
 
 
 def list_connections() -> list[dict]:
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute("SELECT name, dsn, username, env, note, created_at FROM monitor.connections ORDER BY name")
-        cols = [d.name for d in cur.description]
-        return [dict(zip(cols, row)) for row in cur.fetchall()]
+    with ts.get_conn() as conn:
+        cur = conn.execute("SELECT name, dsn, username, env, note, created_at FROM connections ORDER BY name")
+        return [dict(r) for r in cur.fetchall()]
 
 
 def _get_connection_row(name: str) -> dict:
-    conn = ts.get_conn()
-    with conn.cursor() as cur:
-        cur.execute("SELECT name, dsn, username FROM monitor.connections WHERE name=%s", (name,))
+    with ts.get_conn() as conn:
+        cur = conn.execute("SELECT name, dsn, username FROM connections WHERE name=?", (name,))
         row = cur.fetchone()
         if not row:
             raise ValueError(f"Kết nối '{name}' chưa được đăng ký")
-        cols = [d.name for d in cur.description]
-        return dict(zip(cols, row))
+        return dict(row)
 
 
 def get_pool(name: str) -> oracledb.ConnectionPool:

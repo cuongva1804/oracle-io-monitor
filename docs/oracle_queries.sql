@@ -93,7 +93,7 @@ ORDER BY waiting_sessions DESC;
 -- ------------------------------------------------------------
 -- 4. Replay lịch sử — KHÔNG dùng DBA_HIST_* nếu không chắc có
 -- license Diagnostics Pack. Thay vào đó: tự lưu kết quả các query
--- trên (mục 1-3) vào bảng Postgres mỗi lần collector poll, rồi
+-- trên (mục 1-3) vào bảng SQLite mỗi lần collector poll, rồi
 -- API /replay đọc lại từ đó (xem db_timeseries.py + schema.sql).
 --
 -- Nếu CHẮC CHẮN đã mua Diagnostics Pack, có thể dùng thêm:

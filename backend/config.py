@@ -13,8 +13,9 @@ ORACLE_DSN = os.environ["ORACLE_MONITOR_DSN"]             # ví dụ: host:1521/
 ORACLE_POOL_MIN = int(os.environ.get("ORACLE_POOL_MIN", 1))
 ORACLE_POOL_MAX = int(os.environ.get("ORACLE_POOL_MAX", 4))
 
-# --- Postgres (time-series store, tái dùng hạ tầng sẵn có) ---
-PG_DSN = os.environ["MONITOR_PG_DSN"]                     # ví dụ: postgresql://user:pass@host:5432/bvcmp_uat
+# --- SQLite (time-series store + metadata, tạm thay Postgres) ---
+# File cục bộ, tự tạo khi chạy lần đầu — không cần cài đặt DB server riêng.
+SQLITE_PATH = os.environ.get("MONITOR_SQLITE_PATH", "monitor.db")
 
 # --- Thông số thu thập ---
 POLL_INTERVAL_SECONDS = int(os.environ.get("POLL_INTERVAL_SECONDS", 15))

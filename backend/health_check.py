@@ -206,7 +206,7 @@ def summary(results: list[CheckResult]) -> dict:
 
 def record_tablespace_usage_snapshot():
     """Gọi định kỳ (ví dụ 1 lần/ngày qua scheduler) để tích lũy lịch sử dự báo."""
-    import db_timeseries as ts
+    import db_store as ts
     rows = db_oracle._fetch_all("""
         SELECT tablespace_name, used_space * 8192 AS used_bytes, tablespace_size * 8192 AS total_bytes
         FROM dba_tablespace_usage_metrics
@@ -217,7 +217,7 @@ def record_tablespace_usage_snapshot():
 
 def forecast_tablespace_full(tablespace: str, days_history: int = 30) -> dict:
     """Hồi quy tuyến tính đơn giản trên lịch sử đã tự lưu để ước tính ngày đầy."""
-    import db_timeseries as ts
+    import db_store as ts
     from datetime import datetime, timedelta
     now = datetime.utcnow()
     rows = ts.read_metric_range("tablespace_used_bytes", now - timedelta(days=days_history), now)

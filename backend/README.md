@@ -6,11 +6,16 @@ Khung sườn backend thay thế dữ liệu mock trong artifact demo bằng d�
 
 Chạy phần GRANT ở cuối file `../oracle_queries.sql` (bằng DBA) để tạo user `monitor_ro`.
 
-## 2. Chuẩn bị Postgres
+## 2. Lưu trữ: SQLite (tạm thay Postgres)
 
-```bash
-psql -h <host> -U <user> -d bvcmp_uat -f schema.sql
-```
+Không cần cài đặt hay chuẩn bị gì — file `monitor.db` (SQLite) tự được tạo cùng toàn bộ
+bảng cần thiết ngay lần đầu `uvicorn main:app` chạy (`ts.init_db()` trong `main.py`).
+
+> Giới hạn cần biết: SQLite phù hợp cho 1 instance giám sát, ít người dùng đồng thời.
+> Nếu sau này cần nhiều người cùng ghi/đọc liên tục hoặc tách server lưu trữ riêng,
+> nên quay lại Postgres — chỉ cần viết lại `db_store.py` giữ nguyên tên hàm, các module
+> khác (`collector.py`, `connections.py`, `automation_designer.py`, `schema_compare.py`,
+> `session_manager.py`, `main.py`) không cần đổi.
 
 ## 3. Cấu hình
 
@@ -20,8 +25,9 @@ Tạo file `.env` cạnh các file Python:
 ORACLE_MONITOR_USER=monitor_ro
 ORACLE_MONITOR_PASSWORD=<password>
 ORACLE_MONITOR_DSN=10.29.8.65:1521/cdbims
-MONITOR_PG_DSN=postgresql://user:pass@host:5432/bvcmp_uat
 POLL_INTERVAL_SECONDS=15
+# Tuỳ chọn — mặc định là monitor.db trong thư mục chạy:
+MONITOR_SQLITE_PATH=monitor.db
 ```
 
 ## 4. Cài đặt & chạy
@@ -66,8 +72,10 @@ CORS đã được bật ở `main.py` (`allow_origins=["*"]`) để file tĩnh 
   dự báo (gợi ý: moving average + z-score trên bảng `monitor.metrics`).
 - Index Analyzer "what-if": khung `explain_cost()` đã có, cần thêm hàm
   tạo/xóa invisible index theo đúng mẫu trong `oracle_queries.sql` mục 7.
-- Dọn dữ liệu cũ theo `RETENTION_DAYS`: cần thêm 1 job định kỳ (cron/pg_cron)
-  chạy câu DELETE ghi sẵn trong `schema.sql`.
+- Dọn dữ liệu cũ theo `RETENTION_DAYS`: cần thêm 1 job định kỳ chạy
+  `DELETE FROM metrics WHERE ts < ?` (SQLite không có pg_cron, dùng APScheduler
+  có sẵn trong project để tự lập lịch job này).
+- SQLite là lựa chọn tạm thời — xem mục 2 ở trên về giới hạn và cách quay lại Postgres sau này.
 - Xác thực cho API (hiện chưa có auth) — nên thêm trước khi public ra ngoài
   mạng nội bộ rộng hơn.
 - `/analyze/index-whatif` tạo/xoá index thật (dù là invisible) trên schema đích —

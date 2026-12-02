@@ -1,7 +1,7 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 python-oracledb>=2.0
-psycopg[binary]>=3.1
 apscheduler>=3.10
 python-dotenv>=1.0
 pydantic>=2.6
+# sqlite3 là thư viện chuẩn của Python, không cần cài thêm gói ngoài cho time-series store
