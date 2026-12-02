@@ -160,6 +160,7 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
         <p class="desc">Luồng request thời gian thực qua các thành phần instance. Hạt sáng = request đang xử lý; màu phản ánh mức độ chờ (wait class).</p>
         <div id="alertFlow" class="alert-box">⚠ Phát hiện nghẽn tại <b id="alertNode">—</b> — thời gian chờ vượt ngưỡng cấu hình.</div>
         <svg id="flowSvg" viewBox="0 0 640 220" style="width:100%;height:auto"></svg>
+        <div id="flowCaption" style="font-size:11px;color:var(--muted);margin-top:8px">Đang tải dữ liệu session…</div>
       </div>
     </div>
 
@@ -273,7 +274,7 @@ function setConnStatus(ok, msg){
 
 let bottleneckOn=false;
 
-// ---------- SVG sơ đồ dòng chảy ----------
+// ---------- SVG sơ đồ dòng chảy (số hạt + tốc độ lấy từ /flow thật) ----------
 const svg=document.getElementById('flowSvg');
 const nodes=[
   {id:'client', x:40, y:110, label:'Client / App', sub:'session clients'},
@@ -284,7 +285,20 @@ const nodes=[
   {id:'archive', x:560, y:170, label:'Archive dest', sub:'FRA'},
 ];
 const edges=[['client','listener'],['listener','instance'],['instance','redo'],['instance','datafile'],['redo','archive']];
-const FLOW_DOT_COUNT=6;
+const MAX_DOTS=14; // trần số hạt vẽ, tránh rối mắt khi session rất đông
+
+// Map wait_class của Oracle (v$session) sang 1 cạnh trong sơ đồ — đây là quy ước
+// đơn giản hoá: Oracle có ~12 wait_class, sơ đồ chỉ có 5 cạnh nên nhiều loại wait
+// (Concurrency, Network, Application, Scheduler, Administrative, Queueing, Cluster,
+// Other, và cả session đang chạy trên CPU — wait_class rỗng) được gộp chung vào
+// cạnh "listener → instance" (đang được instance xử lý, chưa rõ đang chờ I/O gì).
+function waitClassToEdgeIndex(waitClass){
+  if(waitClass==='User I/O') return 3;      // instance -> datafile
+  if(waitClass==='Commit')   return 2;      // instance -> redo
+  if(waitClass==='System I/O') return 4;    // redo -> archive
+  if(waitClass==='Idle')     return 0;      // client -> listener
+  return 1;                                  // listener -> instance (CPU + các wait còn lại)
+}
 
 function drawStatic(){
   svg.innerHTML='';
@@ -309,33 +323,78 @@ function drawStatic(){
     g.appendChild(t1);
     const t2=document.createElementNS(NS,'text');
     t2.setAttribute('x',n.x);t2.setAttribute('y',n.y+12);t2.setAttribute('text-anchor','middle');
-    t2.setAttribute('class','node-sub');t2.textContent=n.sub;
+    t2.setAttribute('class','node-sub');t2.id='sub-'+n.id;t2.textContent=n.sub;
     g.appendChild(t2);
     svg.appendChild(g);
   });
-  for(let i=0;i<FLOW_DOT_COUNT;i++){
-    const dot=document.createElementNS(NS,'circle');
-    dot.setAttribute('r',3.2);dot.setAttribute('class','flow-dot');dot.id='dot-'+i;
-    dot.setAttribute('fill','#4FD1C5');
-    svg.appendChild(dot);
-  }
+  const dotsLayer=document.createElementNS(NS,'g'); dotsLayer.id='dotsLayer';
+  svg.appendChild(dotsLayer);
 }
 drawStatic();
 
+// flowDots: danh sách hạt đang "sống", mỗi hạt gắn với 1 cạnh thật — được build lại
+// mỗi lần /flow trả dữ liệu mới (xem refreshFlow()), KHÔNG cố định như bản demo cũ.
+let flowDots=[]; // [{edgeIndex, seed}]
+
+function rebuildDots(edgeCounts){
+  // edgeCounts: {edgeIndex: soLuongSessionThat}
+  const totalSessions=Object.values(edgeCounts).reduce((a,b)=>a+b,0);
+  const scale = totalSessions>MAX_DOTS ? MAX_DOTS/totalSessions : 1;
+  const newDots=[];
+  Object.entries(edgeCounts).forEach(([edgeIdx,count])=>{
+    if(count<=0) return;
+    const dotsForEdge=Math.max(1, Math.round(count*scale));
+    for(let i=0;i<dotsForEdge;i++) newDots.push({edgeIndex:parseInt(edgeIdx), seed:Math.random()});
+  });
+  flowDots=newDots;
+
+  const layer=document.getElementById('dotsLayer');
+  layer.innerHTML='';
+  flowDots.forEach((d,i)=>{
+    const dot=document.createElementNS(NS,'circle');
+    dot.setAttribute('r',3.2);dot.setAttribute('class','flow-dot');dot.id='dot-'+i;
+    dot.setAttribute('fill','#4FD1C5');
+    layer.appendChild(dot);
+  });
+}
+
 function animateFlow(){
   const t=performance.now()/1000;
-  for(let i=0;i<FLOW_DOT_COUNT;i++){
-    const e=edges[i%edges.length];
+  flowDots.forEach((d,i)=>{
+    const e=edges[d.edgeIndex];
     const n1=nodes.find(n=>n.id===e[0]), n2=nodes.find(n=>n.id===e[1]);
-    const prog=((t*0.4)+i*0.17)%1;
+    const prog=((t*0.4)+d.seed)%1;
     const x=n1.x+(n2.x-n1.x)*prog, y=n1.y+(n2.y-n1.y)*prog;
     const dot=document.getElementById('dot-'+i);
     if(dot){dot.setAttribute('cx',x);dot.setAttribute('cy',y);
       dot.setAttribute('fill', bottleneckOn && e[1]==='instance' ? '#E5484D' : '#4FD1C5');}
-  }
+  });
   requestAnimationFrame(animateFlow);
 }
 animateFlow();
+
+async function refreshFlow(){
+  try{
+    const sessions=await apiGet('/flow');
+    const edgeCounts={0:0,1:0,2:0,3:0,4:0};
+    const nodeCounts={client:0,listener:0,instance:0,redo:0,datafile:0,archive:0};
+    sessions.forEach(s=>{
+      const idx=waitClassToEdgeIndex(s.wait_class);
+      edgeCounts[idx]=(edgeCounts[idx]||0)+1;
+      nodeCounts[edges[idx][1]]=(nodeCounts[edges[idx][1]]||0)+1;
+    });
+    rebuildDots(edgeCounts);
+    nodes.forEach(n=>{
+      const el=document.getElementById('sub-'+n.id);
+      if(el) el.textContent = `${n.sub} · ${nodeCounts[n.id]||0} phiên`;
+    });
+    document.getElementById('flowCaption').textContent =
+      `${sessions.length} session đang hoạt động — cập nhật mỗi 5 giây từ /flow (v$session thật)`;
+  }catch(e){
+    document.getElementById('flowCaption').textContent = 'Không tải được /flow: '+e.message;
+  }
+}
+setInterval(refreshFlow, 5000); refreshFlow();
 
 // ---------- Panel Bottleneck (dữ liệu thật từ /metrics/live) ----------
 const waitList=document.getElementById('waitList');

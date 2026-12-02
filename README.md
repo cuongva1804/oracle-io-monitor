@@ -20,7 +20,8 @@ kèm đối chiếu chi tiết mục nào đã làm, mục nào chưa.
 - [x] Thiết kế kiến trúc (xem diagram trong lịch sử trao đổi / backend/README.md)
 - [x] Khung collector + API FastAPI
 - [x] Dashboard demo (dữ liệu mock) — khớp mục 1 (giám sát/bottleneck/replay/predictive) và mục 2 (SQL rewrite/index analyzer) của `docs/yeu_cau_ky_thuat.md`
-- [x] Nối frontend với backend thật — `frontend/oracle_io_monitor.html` giờ gọi `/metrics/live`, `/replay`, `/analyze/rewrite`, `/sql/top-active`, `/analyze/index-whatif` qua `fetch()` thay vì dữ liệu ngẫu nhiên (xem `backend/README.md` mục 6)
+- [x] Nối frontend với backend thật — `frontend/oracle_io_monitor.html` giờ gọi `/metrics/live`, `/flow`, `/replay`, `/analyze/rewrite`, `/sql/top-active`, `/analyze/index-whatif` qua `fetch()` thay vì dữ liệu ngẫu nhiên (xem `backend/README.md` mục 6)
+- [x] Sơ đồ dòng chảy I/O nối `/flow` thật — số hạt/tốc độ/nhãn số phiên dưới mỗi node phản ánh đúng phân bố `wait_class` từ `v$session`, không còn animation thuần công thức toán học
 - [ ] Thuật toán dự báo thật (hiện mới có chỗ lưu dữ liệu)
 - [ ] Job dọn dữ liệu cũ theo retention
 - [ ] Xác thực cho API trước khi mở ra ngoài mạng nội bộ rộng hơn

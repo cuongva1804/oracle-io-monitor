@@ -58,10 +58,14 @@ cho dữ liệu). Cách dùng:
 3. Nếu backend không chạy cùng origin với file HTML, nhập địa chỉ vào ô **API base**
    ở góc trên bên phải, ví dụ `http://localhost:8080`, hoặc thêm `?api=http://localhost:8080`
    vào URL khi mở file.
-4. Tab "Thời gian thực" sẽ tự poll `/metrics/live` mỗi 5 giây; tab "Replay lịch sử" gọi
-   `/replay`; tab "SQL Rewrite" gọi `/analyze/rewrite` (EXPLAIN PLAN thật); tab
-   "Index Analyzer" gọi `/sql/top-active` và `/analyze/index-whatif` (tạo/xoá invisible
-   index thật để đo what-if — xem lưu ý bảo mật bên dưới).
+4. Tab "Thời gian thực" sẽ tự poll `/metrics/live` mỗi 5 giây (KPI + bottleneck) và
+   `/flow` mỗi 5 giây (sơ đồ dòng chảy I/O — số hạt, tốc độ, nhãn số phiên dưới mỗi
+   node đều lấy từ `v$session` thật, map theo `wait_class`: `User I/O`→Datafiles,
+   `Commit`→LGWR, `System I/O`→Archive dest, `Idle`→Listener, còn lại (CPU/Concurrency/
+   Network/...)→Instance); tab "Replay lịch sử" gọi `/replay`; tab "SQL Rewrite" gọi
+   `/analyze/rewrite` (EXPLAIN PLAN thật); tab "Index Analyzer" gọi `/sql/top-active`
+   và `/analyze/index-whatif` (tạo/xoá invisible index thật để đo what-if — xem lưu ý
+   bảo mật bên dưới).
 
 CORS đã được bật ở `main.py` (`allow_origins=["*"]`) để file tĩnh gọi được từ origin khác;
 **thu hẹp lại domain cụ thể trước khi đưa lên production.**
