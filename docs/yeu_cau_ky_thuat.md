@@ -1,12 +1,12 @@
 # Yêu cầu kỹ thuật (trích từ tài liệu spec/đấu thầu)
 
-Nguồn: ảnh chụp bảng yêu cầu kỹ thuật (trang 7-9 của tài liệu gốc). Mục 1-2 chưa có ảnh,
-cần bổ sung khi có.
+Nguồn: ảnh chụp bảng yêu cầu kỹ thuật (trang 12-13 và trang 8 của tài liệu gốc). Đã có đủ
+mục 1-6.
 
 | STT | Nội dung | Yêu cầu kỹ thuật |
 |---|---|---|
-| 1 | *(chưa có ảnh)* | *(chưa có ảnh)* |
-| 2 | *(chưa có ảnh)* | *(chưa có ảnh)* |
+| 1 | Giám sát, chẩn đoán hiệu năng trực quan theo thời gian thực | - Hiển thị luồng vào/ra dữ liệu (Visual I/O flow) dạng sơ đồ/biểu đồ động theo thời gian thực; tự động phát hiện điểm nghẽn (bottleneck) về hiệu năng.<br>- Cho phép phát lại (replay/playback) hoạt động lịch sử để truy tìm nguyên nhân các sự cố đã xảy ra trong quá khứ; hỗ trợ chẩn đoán dự báo (predictive diagnostics) nhằm phòng ngừa sự cố — tích hợp ngay trong phần mềm. |
+| 2 | Tối ưu hóa truy vấn SQL chuyên sâu | - Có module tự động sinh nhiều câu lệnh SQL tương đương (SQL Rewrite) và so sánh chi phí (Cost) cùng thời gian thực thi (Elapsed time) giữa các phương án; đề xuất phương án tối ưu nhất mà không làm thay đổi logic ứng dụng, thao tác ngay trong trình soạn thảo SQL.<br>- Hỗ trợ phân tích và mô phỏng tác động của chỉ mục (Index Analyzer) dựa trên khối lượng công việc thực tế; dò tìm, bắt câu lệnh SQL theo thời gian thực từ các ứng dụng client. |
 | 3 | Quản trị đối tượng và tự động hóa | - Quản lý toàn diện các đối tượng CSDL: Table, Index, View, Stored Procedure, Function, Trigger, Sequence…<br>- Cung cấp công cụ thiết kế tự động hóa tác vụ (Automation Designer) hỗ trợ thao tác kéo–thả, lập lịch và thực thi trên một hoặc nhiều CSDL cùng lúc. |
 | 4 | So sánh và đồng bộ Schema/Dữ liệu | - So sánh và đồng bộ cấu trúc (Schema) và dữ liệu giữa hai hoặc nhiều CSDL khác nhau; tự động sinh script đồng bộ.<br>- Hỗ trợ so sánh cấu trúc với một baseline cố định bằng tệp ảnh chụp (snapshot) offline của chính phần mềm. |
 | 5 | Kiểm tra sức khỏe và quản lý dung lượng | - Thực hiện tối thiểu 200 hạng mục kiểm tra sức khỏe CSDL (Health Check) về hiệu năng, cấu hình và bảo mật, bao gồm cả môi trường ảo hóa.<br>- Quản lý không gian lưu trữ chuyên sâu; phân tích và dự báo xu hướng tăng trưởng dung lượng dựa trên dữ liệu lịch sử để chủ động mở rộng/tối ưu. |
@@ -14,13 +14,15 @@ cần bổ sung khi có.
 
 ## Đối chiếu với phạm vi hiện tại của project
 
-Project `oracle-io-monitor` hiện tại (xem `frontend/`, `backend/`) mới triển khai phần
-**giám sát I/O + phát hiện nghẽn + replay + SQL rewrite/index what-if** — tương ứng gần nhất
-với các mục đã thiết kế trước đó, KHÔNG phải với bảng yêu cầu này. Bảng yêu cầu này mô tả
-phạm vi rộng hơn nhiều của một công cụ quản trị CSDL tổng thể:
+Project `oracle-io-monitor` hiện tại (xem `frontend/`, `backend/`) được xây dựng **bám sát
+đúng mục 1 và 2** của bảng này (dashboard I/O flow + bottleneck + replay + predictive ở
+mục 1; SQL Rewrite + Index Analyzer ở mục 2). Các mục 3-6 là phạm vi rộng hơn, **chưa được
+triển khai**:
 
 | Mục trong spec | Có trong project hiện tại? | Ghi chú |
 |---|---|---|
+| 1 — Visual I/O flow + bottleneck + replay + predictive | ⚠️ Khung sườn | `frontend/oracle_io_monitor.html` đã có đủ 4 tính năng nhưng đang chạy **dữ liệu mock**; `backend/` đã có collector/API để nối dữ liệu thật nhưng predictive mới là moving-average đơn giản, chưa phải mô hình dự báo đầy đủ |
+| 2 — SQL Rewrite + Index Analyzer | ⚠️ Khung sườn | `backend/db_oracle.py::explain_cost()` đã dùng được `EXPLAIN PLAN` thật; phần sinh biến thể SQL vẫn cần tự liệt kê (chưa có DBMS_SQLTUNE do license); Index Analyzer mới có kỹ thuật invisible index what-if, chưa tích hợp bắt SQL real-time vào UI |
 | 3 — Quản trị đối tượng (Table/Index/View/SP/Function/Trigger/Sequence) + Automation Designer | ❌ Chưa có | Cần module DDL management + workflow/scheduler kéo-thả riêng |
 | 3 — Automation Designer đa CSDL | ❌ Chưa có | Cần kiến trúc multi-connection, job scheduler (ví dụ Airflow/APScheduler mở rộng) |
 | 4 — So sánh/đồng bộ Schema & Data | ❌ Chưa có | Cần engine diff DDL + diff data + sinh script, có thể dựa `DBMS_METADATA`, `DBMS_COMPARISON` |
