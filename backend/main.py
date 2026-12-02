@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 import db_oracle
@@ -38,6 +39,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Oracle I/O Monitor API", lifespan=lifespan)
+
+# Cho phép frontend (file tĩnh, có thể mở từ origin khác) gọi API.
+# Thu hẹp allow_origins về domain thật trước khi đưa lên production.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 
 
 # ---------------------------------------------------------------
@@ -106,6 +116,29 @@ def analyze_rewrite(req: RewriteRequest):
         results.append({"title": c.title, "sql_text": c.sql_text, "cost": cost})
     results.sort(key=lambda r: (r["cost"] is None, r["cost"]))
     return {"best": results[0] if results else None, "all": results}
+
+
+# ---------------------------------------------------------------
+# REST — SQL capture real-time (panel Index Analyzer, dùng cho frontend demo)
+# ---------------------------------------------------------------
+
+@app.get("/sql/top-active")
+def api_top_sql(limit: int = 20):
+    return db_oracle.get_top_sql(limit)
+
+
+class IndexWhatifRequest(BaseModel):
+    sql_before: str
+    create_index_ddl: str
+    sql_after_with_hint: str
+    drop_index_ddl: str
+
+
+@app.post("/analyze/index-whatif")
+def api_index_whatif(req: IndexWhatifRequest):
+    return db_oracle.whatif_index(
+        req.sql_before, req.create_index_ddl, req.sql_after_with_hint, req.drop_index_ddl
+    )
 
 
 # ---------------------------------------------------------------

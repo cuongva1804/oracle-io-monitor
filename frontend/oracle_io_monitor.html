@@ -130,11 +130,13 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
 
   <div class="topbar">
     <div>
-      <h1>Oracle I/O Monitor <span style="color:var(--muted);font-weight:400">— Demo</span></h1>
-      <div class="sub">Instance: CDBIMS · cdbims1 · dữ liệu mô phỏng, không kết nối DB thật</div>
+      <h1>Oracle I/O Monitor</h1>
+      <div class="sub" id="connStatusSub">Đang kết nối tới backend…</div>
     </div>
-    <div style="display:flex;align-items:center;gap:10px">
-      <span class="pill" id="statusPill"><span class="dot"></span><span id="statusText">Bình thường</span></span>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <input id="apiBaseInput" type="text" placeholder="API base (vd: http://host:8080), để trống = cùng origin"
+        style="background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:6px 10px;font-size:11px;font-family:var(--mono);width:260px">
+      <span class="pill" id="statusPill"><span class="dot"></span><span id="statusText">Đang kết nối…</span></span>
       <div class="tabs">
         <button class="tab active" id="tabLive">Thời gian thực</button>
         <button class="tab" id="tabRewrite">SQL Rewrite</button>
@@ -172,7 +174,21 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
 
   <div class="card" id="replayCard" style="display:none">
     <h2>Replay hoạt động lịch sử</h2>
-    <p class="desc">Kéo thanh trượt hoặc bấm nút phát để xem lại trạng thái hệ thống tại một thời điểm trong quá khứ. Chấm vàng/đỏ là sự cố đã ghi nhận.</p>
+    <p class="desc">Dữ liệu lấy từ time-series store thật (Postgres) qua API /replay. Chấm vàng/đỏ là sự cố do collector tự ghi nhận.</p>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;font-size:12px;color:var(--muted);flex-wrap:wrap">
+      <span>Chỉ số:</span>
+      <select id="replayMetricSelect" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font-size:12px;font-family:var(--sans)">
+        <option value="active_sessions">Active sessions</option>
+        <option value="iops_read">IOPS đọc</option>
+        <option value="iops_write">IOPS ghi</option>
+      </select>
+      <span>Khoảng thời gian:</span>
+      <select id="replayHoursSelect" style="background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font-size:12px;font-family:var(--sans)">
+        <option value="6">6 giờ</option>
+        <option value="24" selected>24 giờ</option>
+        <option value="72">72 giờ</option>
+      </select>
+    </div>
     <div class="timeline" id="timelineWrap">
       <div class="timeline-track"></div>
       <div class="timeline-fill" id="timelineFill"></div>
@@ -222,46 +238,53 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
 </div>
 
 <script>
-// ---------- Trạng thái mô phỏng ----------
+// ---------- Cấu hình kết nối backend ----------
 const NS="http://www.w3.org/2000/svg";
-const waitEvents=[
-  {name:'db file sequential read', color:'cyan', base:8, threshold:35},
-  {name:'log file sync', color:'cyan', base:6, threshold:30},
-  {name:'db file scattered read', color:'cyan', base:4, threshold:25},
-  {name:'buffer busy waits', color:'cyan', base:3, threshold:20},
-  {name:'direct path read', color:'cyan', base:2, threshold:18},
-];
-let bottleneckOn=false, tick=0;
-const history=[]; // {t, iops, lat, sess, incident}
-const incidents=[];
+const qp = new URLSearchParams(location.search);
+let apiBase = qp.get('api') || '';
+const apiInput = document.getElementById('apiBaseInput');
+apiInput.value = apiBase;
+apiInput.addEventListener('change', ()=>{ apiBase = apiInput.value.trim().replace(/\/$/,''); });
 
-function rand(a,b){return a+Math.random()*(b-a)}
-
-// tạo 24h dữ liệu lịch sử giả lập (1 điểm/phút) kèm 4 sự cố
-for(let m=0;m<1440;m++){
-  let base=120+40*Math.sin(m/90);
-  let lat=6+2*Math.sin(m/60);
-  let inc=null;
-  if([310,620,980,1260].includes(m)){
-    base+=300; lat+=55;
-    inc={sev: m===980?'crit':'warn', title: m===980?'DBW chết / instance abort':'Spike IOPS bất thường',
-         note: m===980?'Tiến trình DBWn bị OS kill do thiếu RAM, PMON terminate instance (ORA-00471).':'Tải I/O tăng đột biến do batch job, latency vượt ngưỡng cảnh báo.'};
-    incidents.push({m,...inc});
-  }
-  history.push({m, iops:Math.max(20,base+rand(-15,15)), lat:Math.max(2,lat+rand(-1,1)), sess:Math.round(40+20*Math.sin(m/140)+rand(-5,5)), incident:inc});
+function apiUrl(path){ return apiBase + path; }
+async function apiGet(path){
+  const res = await fetch(apiUrl(path));
+  if(!res.ok) throw new Error('HTTP '+res.status);
+  return res.json();
 }
+async function apiPost(path, body){
+  const res = await fetch(apiUrl(path), {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  if(!res.ok) throw new Error('HTTP '+res.status);
+  return res.json();
+}
+
+function setConnStatus(ok, msg){
+  const sub=document.getElementById('connStatusSub');
+  if(ok){
+    sub.textContent = 'Đã kết nối backend — dữ liệu thật';
+  } else {
+    sub.textContent = 'Mất kết nối backend: ' + (msg||'không rõ lỗi') + ' — kiểm tra ô API base ở trên, hoặc backend chưa chạy';
+    const pill=document.getElementById('statusPill');
+    pill.style.background='rgba(229,72,77,.12)'; pill.style.borderColor='rgba(229,72,77,.4)'; pill.style.color='#ff9a9a';
+    pill.querySelector('.dot').style.background='#E5484D';
+    document.getElementById('statusText').textContent='Mất kết nối';
+  }
+}
+
+let bottleneckOn=false;
 
 // ---------- SVG sơ đồ dòng chảy ----------
 const svg=document.getElementById('flowSvg');
 const nodes=[
-  {id:'client', x:40, y:110, label:'Client / App', sub:'IMSWEBAPI, W3WP'},
-  {id:'listener', x:190, y:110, label:'Listener', sub:'TNS :1521'},
+  {id:'client', x:40, y:110, label:'Client / App', sub:'session clients'},
+  {id:'listener', x:190, y:110, label:'Listener', sub:'TNS'},
   {id:'instance', x:340, y:60, label:'Instance (SGA)', sub:'buffer cache'},
   {id:'redo', x:340, y:170, label:'LGWR', sub:'redo log'},
   {id:'datafile', x:560, y:60, label:'Datafiles', sub:'ASM +DATA'},
   {id:'archive', x:560, y:170, label:'Archive dest', sub:'FRA'},
 ];
 const edges=[['client','listener'],['listener','instance'],['instance','redo'],['instance','datafile'],['redo','archive']];
+const FLOW_DOT_COUNT=6;
 
 function drawStatic(){
   svg.innerHTML='';
@@ -290,7 +313,7 @@ function drawStatic(){
     g.appendChild(t2);
     svg.appendChild(g);
   });
-  for(let i=0;i<6;i++){
+  for(let i=0;i<FLOW_DOT_COUNT;i++){
     const dot=document.createElementNS(NS,'circle');
     dot.setAttribute('r',3.2);dot.setAttribute('class','flow-dot');dot.id='dot-'+i;
     dot.setAttribute('fill','#4FD1C5');
@@ -301,7 +324,7 @@ drawStatic();
 
 function animateFlow(){
   const t=performance.now()/1000;
-  for(let i=0;i<6;i++){
+  for(let i=0;i<FLOW_DOT_COUNT;i++){
     const e=edges[i%edges.length];
     const n1=nodes.find(n=>n.id===e[0]), n2=nodes.find(n=>n.id===e[1]);
     const prog=((t*0.4)+i*0.17)%1;
@@ -314,42 +337,43 @@ function animateFlow(){
 }
 animateFlow();
 
-// ---------- Panel Bottleneck ----------
+// ---------- Panel Bottleneck (dữ liệu thật từ /metrics/live) ----------
 const waitList=document.getElementById('waitList');
-function renderWaits(){
+const WAIT_DISPLAY_THRESHOLD={'log file sync':30,'db file sequential read':35,'db file scattered read':25,'buffer busy waits':20};
+
+function renderWaits(waitSamples){
+  // waitSamples: mảng {ts,value,tags:{event,wait_class}} — lấy mẫu mới nhất mỗi event
+  const latestByEvent={};
+  (waitSamples||[]).forEach(s=>{
+    const ev=s.tags && s.tags.event; if(!ev) return;
+    if(!latestByEvent[ev] || new Date(s.ts)>new Date(latestByEvent[ev].ts)) latestByEvent[ev]=s;
+  });
+  const events=Object.values(latestByEvent);
   waitList.innerHTML='';
-  waitEvents.forEach(w=>{
-    let v=w.base+rand(-1.5,1.5);
-    if(bottleneckOn && w.name==='log file sync') v=w.threshold+rand(5,20);
-    const pct=Math.min(100, v/ (w.threshold*1.3) *100);
-    const crit=v>=w.threshold;
+  if(events.length===0){
+    waitList.innerHTML='<div style="font-size:12px;color:var(--muted)">Chưa có dữ liệu wait event (collector cần ít nhất 2 chu kỳ poll để tính delta).</div>';
+    return {bottleneck:false, avgLatency:null};
+  }
+  let anyCrit=false;
+  events.sort((a,b)=>b.value-a.value).forEach(s=>{
+    const ev=s.tags.event;
+    const threshold=WAIT_DISPLAY_THRESHOLD[ev]||30;
+    const pct=Math.min(100, s.value/(threshold*1.3)*100);
+    const crit=s.value>=threshold;
+    if(crit) anyCrit=true;
     const row=document.createElement('div');
     row.className='wait-row';
-    row.innerHTML=`<div class="wait-name">${w.name}</div>
+    row.innerHTML=`<div class="wait-name">${ev}</div>
       <div class="wait-bar-bg"><div class="wait-bar" style="width:${pct}%;background:${crit?'var(--red)':'var(--cyan)'}"></div></div>
-      <div class="wait-val">${v.toFixed(1)} ms</div>`;
+      <div class="wait-val">${s.value.toFixed(1)} ms</div>`;
     waitList.appendChild(row);
   });
-}
-renderWaits();
-
-// ---------- KPI + mô phỏng sự kiện nghẽn ngẫu nhiên ----------
-function tickLive(){
-  tick++;
-  const iops=Math.round(130+40*Math.sin(tick/20)+rand(-10,10));
-  const lat=(6+rand(-1,1)+(bottleneckOn?30:0)).toFixed(1);
-  const sess=Math.round(45+rand(-5,5));
-  document.getElementById('kpiIops').textContent=iops;
-  document.getElementById('kpiLat').textContent=lat;
-  document.getElementById('kpiSess').textContent=sess;
-
-  if(tick%50===0){ bottleneckOn = Math.random()<0.3; }
   const alertBox=document.getElementById('alertFlow');
   const pill=document.getElementById('statusPill');
   const statusText=document.getElementById('statusText');
-  if(bottleneckOn){
+  if(anyCrit){
     alertBox.classList.add('show');
-    document.getElementById('alertNode').textContent='Instance (SGA) — log file sync';
+    document.getElementById('alertNode').textContent='Instance (SGA) — '+events[0].tags.event;
     pill.style.background='rgba(229,72,77,.12)'; pill.style.borderColor='rgba(229,72,77,.4)'; pill.style.color='#ff9a9a';
     pill.querySelector('.dot').style.background='#E5484D';
     statusText.textContent='Phát hiện nghẽn';
@@ -359,32 +383,63 @@ function tickLive(){
     pill.querySelector('.dot').style.background='var(--cyan)';
     statusText.textContent='Bình thường';
   }
-  renderWaits();
+  const avgLatency=(events.reduce((a,s)=>a+s.value,0)/events.length);
+  return {bottleneck:anyCrit, avgLatency};
+}
 
-  // dự báo
-  const recent=history.slice(Math.max(0,1400),1440).map(h=>h.iops);
-  const avg=recent.reduce((a,b)=>a+b,0)/recent.length;
-  const trend=(recent[recent.length-1]-recent[0])/recent.length;
-  const risk=Math.max(3,Math.min(96, Math.round((bottleneckOn?60:20)+trend*2+rand(-3,3))));
+// ---------- KPI + poll backend thật mỗi 5 giây ----------
+let predictHistory=[]; // {t, iops} tích luỹ tới 2 giờ để tính xu hướng + dự báo
+
+async function tickLive(){
+  try{
+    const data=await apiGet('/metrics/live');
+    document.getElementById('kpiIops').textContent = data.iops_read!=null ? Math.round(data.iops_read) : '—';
+    document.getElementById('kpiSess').textContent = data.active_sessions!=null ? data.active_sessions : '—';
+    const waitResult=renderWaits(data.wait_events);
+    bottleneckOn=waitResult.bottleneck;
+    document.getElementById('kpiLat').textContent = waitResult.avgLatency!=null ? waitResult.avgLatency.toFixed(1) : '—';
+    setConnStatus(true);
+
+    const now=Date.now();
+    predictHistory.push({t:now, iops:data.iops_read||0});
+    predictHistory=predictHistory.filter(p=>now-p.t<2*3600*1000);
+    updatePredictive();
+  }catch(e){
+    setConnStatus(false, e.message);
+  }
+}
+
+function updatePredictive(){
+  if(predictHistory.length<2){
+    document.getElementById('riskNum').textContent='—';
+    document.getElementById('forecastNote').textContent='Chưa đủ dữ liệu để dự báo — cần vài phút thu thập thêm.';
+    return;
+  }
+  const vals=predictHistory.map(p=>p.iops);
+  const avg=vals.reduce((a,b)=>a+b,0)/vals.length;
+  const trend=(vals[vals.length-1]-vals[0])/vals.length;
+  const risk=Math.max(3,Math.min(96, Math.round((bottleneckOn?60:20)+trend*2)));
   document.getElementById('riskNum').textContent=risk;
   document.getElementById('riskNum').style.color= risk>70?'var(--red)':risk>40?'var(--amber)':'var(--cyan)';
   document.getElementById('forecastNote').innerHTML=
-    `Xu hướng IOPS trung bình 2 giờ gần nhất: <b>${avg.toFixed(0)}</b>, độ dốc ${trend>=0?'tăng':'giảm'} nhẹ.
+    `Xu hướng IOPS đọc trung bình (${vals.length} mẫu, tối đa 2 giờ gần nhất): <b>${avg.toFixed(0)}</b>, độ dốc ${trend>=0?'tăng':'giảm'}.
      ${risk>70?'<b style="color:var(--red)">Rủi ro cao</b> — khuyến nghị kiểm tra connection pool và bộ nhớ trước khi xảy ra nghẽn.':
-       risk>40?'<b style="color:var(--amber)">Rủi ro trung bình</b> — theo dõi thêm wait event log file sync.':
+       risk>40?'<b style="color:var(--amber)">Rủi ro trung bình</b> — theo dõi thêm wait event.':
        'Rủi ro thấp, hệ thống đang ổn định.'}`;
   drawTrend();
 }
+
 function drawTrend(){
   const s=document.getElementById('trendSvg'); s.innerHTML='';
-  const pts=history.slice(1320,1440).map(h=>h.iops);
+  const pts=predictHistory.map(p=>p.iops);
+  if(pts.length<2) return;
   const max=Math.max(...pts), min=Math.min(...pts);
   const path=pts.map((v,i)=>`${i===0?'M':'L'} ${i*(220/(pts.length-1))} ${50-((v-min)/(max-min||1))*42}`).join(' ');
   const p=document.createElementNS(NS,'path'); p.setAttribute('d',path);
   p.setAttribute('fill','none'); p.setAttribute('stroke','#4FD1C5'); p.setAttribute('stroke-width','2');
   s.appendChild(p);
 }
-setInterval(tickLive,900); tickLive();
+setInterval(tickLive,5000); tickLive();
 
 // ---------- Tabs ----------
 const tabLive=document.getElementById('tabLive'), tabReplay=document.getElementById('tabReplay'), tabRewrite=document.getElementById('tabRewrite'), tabIndex=document.getElementById('tabIndex');
@@ -399,46 +454,82 @@ function showView(tab,view){
 tabLive.onclick=()=>showView(tabLive, liveView);
 tabRewrite.onclick=()=>{showView(tabRewrite, rewriteView); if(!document.getElementById('rewriteList').children.length) genRewrites();};
 tabIndex.onclick=()=>showView(tabIndex, indexView);
-tabReplay.onclick=()=>{showView(tabReplay, replayCard); renderTimeline();};
+tabReplay.onclick=()=>{showView(tabReplay, replayCard); loadReplay();};
 
-// ---------- Replay ----------
+// ---------- Replay (dữ liệu thật từ /replay) ----------
 const range=document.getElementById('timelineRange');
 const fill=document.getElementById('timelineFill');
 const handle=document.getElementById('timelineHandle');
 const wrap=document.getElementById('timelineWrap');
 const timeLabel=document.getElementById('timeLabel');
 const detail=document.getElementById('replayDetail');
+const metricSelect=document.getElementById('replayMetricSelect');
+const hoursSelect=document.getElementById('replayHoursSelect');
 let playing=false, playTimer=null;
+let replayPoints=[], replayIncidents=[];
+range.min=0; range.max=1000; range.value=1000;
 
-function minToLabel(m){
-  const h=String(Math.floor(m/60)).padStart(2,'0'), mm=String(m%60).padStart(2,'0');
-  return `${h}:${mm} (hôm qua)`;
+function fmtTime(d){
+  return d.toLocaleString('vi-VN', {hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit'});
 }
+
+async function loadReplay(){
+  try{
+    const metric=metricSelect.value, hours=hoursSelect.value;
+    const data=await apiGet(`/replay?metric=${encodeURIComponent(metric)}&hours=${hours}`);
+    replayPoints=(data.metrics||[]).map(r=>({ts:new Date(r.ts), value:r.value}));
+    replayIncidents=(data.incidents||[]).map(r=>({ts:new Date(r.ts), severity:r.severity, title:r.title, detail:r.detail}));
+    renderTimeline();
+  }catch(e){
+    detail.textContent='Không tải được dữ liệu replay: '+e.message;
+  }
+}
+metricSelect.addEventListener('change', loadReplay);
+hoursSelect.addEventListener('change', loadReplay);
+
 function renderTimeline(){
   wrap.querySelectorAll('.incident-mark').forEach(e=>e.remove());
-  incidents.forEach(inc=>{
-    const pct=inc.m/1439*100;
+  if(replayPoints.length===0){
+    detail.textContent='Chưa có dữ liệu lịch sử cho khoảng thời gian này — collector cần chạy một thời gian để tích luỹ.';
+    return;
+  }
+  const minTs=replayPoints[0].ts.getTime(), maxTs=replayPoints[replayPoints.length-1].ts.getTime();
+  const span=Math.max(maxTs-minTs,1);
+  replayIncidents.forEach(inc=>{
+    const pct=((inc.ts.getTime()-minTs)/span)*100;
+    if(pct<0||pct>100) return;
     const dot=document.createElement('div');
-    dot.className='incident-mark'+(inc.sev==='crit'?' crit':'');
+    dot.className='incident-mark'+(inc.severity==='crit'?' crit':'');
     dot.style.left=pct+'%';
     dot.title=inc.title;
-    dot.onclick=()=>{range.value=inc.m; updateReplay();};
+    dot.onclick=()=>{ range.value=Math.round(pct*10); updateReplay(); };
     wrap.appendChild(dot);
   });
   updateReplay();
 }
+
+function pointAtPercent(pct){
+  if(replayPoints.length===0) return null;
+  const minTs=replayPoints[0].ts.getTime(), maxTs=replayPoints[replayPoints.length-1].ts.getTime();
+  const targetTs=minTs+(pct/100)*(maxTs-minTs);
+  let closest=replayPoints[0];
+  for(const p of replayPoints){ if(Math.abs(p.ts.getTime()-targetTs)<Math.abs(closest.ts.getTime()-targetTs)) closest=p; }
+  return closest;
+}
 function updateReplay(){
-  const m=parseInt(range.value);
-  const pct=m/1439*100;
+  const pct=parseInt(range.value)/10;
   fill.style.width=pct+'%';
   handle.style.left=pct+'%';
-  timeLabel.textContent=minToLabel(m);
-  const h=history[m];
-  const nearInc=incidents.find(i=>Math.abs(i.m-m)<3);
+  const point=pointAtPercent(pct);
+  if(!point){ timeLabel.textContent='—'; return; }
+  timeLabel.textContent=fmtTime(point.ts);
+  const minTs=replayPoints[0].ts.getTime(), maxTs=replayPoints[replayPoints.length-1].ts.getTime();
+  const targetTs=minTs+(pct/100)*(maxTs-minTs);
+  const nearInc=replayIncidents.find(i=>Math.abs(i.ts.getTime()-targetTs)<Math.max((maxTs-minTs)/100,60000));
   if(nearInc){
-    detail.innerHTML=`<span class="sev-tag ${nearInc.sev}">${nearInc.sev==='crit'?'NGHIÊM TRỌNG':'CẢNH BÁO'}</span><b>${nearInc.title}</b><br>${nearInc.note}<br>IOPS: <b>${h.iops.toFixed(0)}</b> · Latency: <b>${h.lat.toFixed(1)} ms</b> · Active sessions: <b>${h.sess}</b>`;
+    detail.innerHTML=`<span class="sev-tag ${nearInc.severity}">${nearInc.severity==='crit'?'NGHIÊM TRỌNG':'CẢNH BÁO'}</span><b>${nearInc.title}</b><br>${nearInc.detail||''}<br>Giá trị gần thời điểm này: <b>${point.value}</b>`;
   } else {
-    detail.innerHTML=`Thời điểm ${minToLabel(m)} — IOPS: <b>${h.iops.toFixed(0)}</b> · Latency: <b>${h.lat.toFixed(1)} ms</b> · Active sessions: <b>${h.sess}</b>. Không có sự cố ghi nhận gần thời điểm này.`;
+    detail.innerHTML=`Thời điểm ${fmtTime(point.ts)} — giá trị: <b>${point.value}</b>. Không có sự cố ghi nhận gần thời điểm này.`;
   }
 }
 range.addEventListener('input',updateReplay);
@@ -447,89 +538,139 @@ document.getElementById('btnPlay').onclick=(e)=>{
   e.target.textContent=playing?'⏸ Tạm dừng':'▶ Phát';
   if(playing){
     playTimer=setInterval(()=>{
-      let v=parseInt(range.value)+3;
-      if(v>1439){v=0;}
+      let v=parseInt(range.value)+5;
+      if(v>1000){v=0;}
       range.value=v; updateReplay();
     },120);
   } else clearInterval(playTimer);
 };
 document.getElementById('btnJumpNext').onclick=()=>{
-  const m=parseInt(range.value);
-  const nxt=incidents.find(i=>i.m>m) || incidents[0];
-  range.value=nxt.m; updateReplay();
+  if(replayPoints.length===0) return;
+  const minTs=replayPoints[0].ts.getTime(), maxTs=replayPoints[replayPoints.length-1].ts.getTime();
+  const curTs=minTs+(parseInt(range.value)/1000)*(maxTs-minTs);
+  const nxt=replayIncidents.find(i=>i.ts.getTime()>curTs) || replayIncidents[0];
+  if(nxt){ range.value=Math.round(((nxt.ts.getTime()-minTs)/(maxTs-minTs||1))*1000); updateReplay(); }
 };
 document.getElementById('btnJumpPrev').onclick=()=>{
-  const m=parseInt(range.value);
-  const prevs=incidents.filter(i=>i.m<m);
-  const prv=prevs.length?prevs[prevs.length-1]:incidents[incidents.length-1];
-  range.value=prv.m; updateReplay();
+  if(replayPoints.length===0) return;
+  const minTs=replayPoints[0].ts.getTime(), maxTs=replayPoints[replayPoints.length-1].ts.getTime();
+  const curTs=minTs+(parseInt(range.value)/1000)*(maxTs-minTs);
+  const prevs=replayIncidents.filter(i=>i.ts.getTime()<curTs);
+  const prv=prevs.length?prevs[prevs.length-1]:replayIncidents[replayIncidents.length-1];
+  if(prv){ range.value=Math.round(((prv.ts.getTime()-minTs)/(maxTs-minTs||1))*1000); updateReplay(); }
 };
 
-// ---------- SQL Rewrite module ----------
+// ---------- SQL Rewrite module (gọi backend /analyze/rewrite — EXPLAIN PLAN thật) ----------
 const origSqlText = `SELECT u.user_id, u.username, d.data_type, d.purpose
 FROM common.ctl_data_uses d, iamgateway_uat.user_entity u
 WHERE d.user_id = u.user_id
   AND d.status = 'ACTIVE'
-ORDER BY d.created_date DESC;`;
+ORDER BY d.created_date DESC`;
 document.getElementById('origSql').textContent = origSqlText;
-function genRewrites(){
-  const variants = [
-    {title:'Bản gốc (như hiện tại)', sql: origSqlText, cost: 820+Math.round(rand(-30,30)), elapsed: 400+Math.round(rand(-20,20)), gets: 12000+Math.round(rand(-500,500)), best:false},
-    {title:'Rewrite A — ANSI JOIN + lọc sớm', sql: `SELECT u.user_id, u.username, d.data_type, d.purpose\nFROM common.ctl_data_uses d\nJOIN iamgateway_uat.user_entity u ON u.user_id = d.user_id\nWHERE d.status = 'ACTIVE'\nORDER BY d.created_date DESC;`, cost: 390+Math.round(rand(-20,20)), elapsed: 175+Math.round(rand(-15,15)), gets: 5200+Math.round(rand(-300,300)), best:false},
-    {title:'Rewrite B — EXISTS thay JOIN', sql: `SELECT d.user_id, d.data_type, d.purpose\nFROM common.ctl_data_uses d\nWHERE d.status = 'ACTIVE'\n  AND EXISTS (SELECT 1 FROM iamgateway_uat.user_entity u WHERE u.user_id = d.user_id)\nORDER BY d.created_date DESC;`, cost: 600+Math.round(rand(-25,25)), elapsed: 285+Math.round(rand(-15,15)), gets: 8100+Math.round(rand(-300,300)), best:false},
-    {title:'Rewrite C — ANSI JOIN + index hint', sql: `SELECT /*+ INDEX(d IDX_CTL_DATA_USER_STATUS) */ u.user_id, u.username, d.data_type, d.purpose\nFROM common.ctl_data_uses d\nJOIN iamgateway_uat.user_entity u ON u.user_id = d.user_id\nWHERE d.status = 'ACTIVE'\nORDER BY d.created_date DESC;`, cost: 180+Math.round(rand(-15,15)), elapsed: 95+Math.round(rand(-10,10)), gets: 2100+Math.round(rand(-150,150)), best:true},
-  ];
+
+const REWRITE_CANDIDATES=[
+  {title:'Bản gốc (như hiện tại)', sql_text: origSqlText},
+  {title:'Rewrite A — ANSI JOIN + lọc sớm', sql_text:
+`SELECT u.user_id, u.username, d.data_type, d.purpose
+FROM common.ctl_data_uses d
+JOIN iamgateway_uat.user_entity u ON u.user_id = d.user_id
+WHERE d.status = 'ACTIVE'
+ORDER BY d.created_date DESC`},
+  {title:'Rewrite B — EXISTS thay JOIN', sql_text:
+`SELECT d.user_id, d.data_type, d.purpose
+FROM common.ctl_data_uses d
+WHERE d.status = 'ACTIVE'
+  AND EXISTS (SELECT 1 FROM iamgateway_uat.user_entity u WHERE u.user_id = d.user_id)
+ORDER BY d.created_date DESC`},
+  {title:'Rewrite C — ANSI JOIN + index hint', sql_text:
+`SELECT /*+ INDEX(d IDX_CTL_DATA_USER_STATUS) */ u.user_id, u.username, d.data_type, d.purpose
+FROM common.ctl_data_uses d
+JOIN iamgateway_uat.user_entity u ON u.user_id = d.user_id
+WHERE d.status = 'ACTIVE'
+ORDER BY d.created_date DESC`},
+];
+
+async function genRewrites(){
   const list=document.getElementById('rewriteList');
-  list.innerHTML='';
-  variants.forEach(v=>{
-    const el=document.createElement('div');
-    el.className='rewrite-item'+(v.best?' best':'');
-    el.innerHTML=`<div class="rewrite-head"><span class="rewrite-title">${v.title}</span>${v.best?'<span class="badge-best">Đề xuất</span>':''}</div>
-      <div class="rewrite-sql">${v.sql}</div>
-      <div class="rewrite-metrics"><span>Cost: <b>${v.cost}</b></span><span>Elapsed: <b>${v.elapsed} ms</b></span><span>Buffer gets: <b>${v.gets.toLocaleString()}</b></span></div>`;
-    list.appendChild(el);
-  });
+  list.innerHTML='<div style="font-size:12px;color:var(--muted)">Đang chạy EXPLAIN PLAN thật trên Oracle…</div>';
+  try{
+    const res=await apiPost('/analyze/rewrite', {candidates: REWRITE_CANDIDATES});
+    list.innerHTML='';
+    (res.all||[]).forEach(v=>{
+      const isBest=res.best && v.title===res.best.title;
+      const el=document.createElement('div');
+      el.className='rewrite-item'+(isBest?' best':'');
+      el.innerHTML=`<div class="rewrite-head"><span class="rewrite-title">${v.title}</span>${isBest?'<span class="badge-best">Đề xuất</span>':''}</div>
+        <div class="rewrite-sql">${v.sql_text}</div>
+        <div class="rewrite-metrics"><span>Cost (EXPLAIN PLAN thật): <b>${v.cost ?? '—'}</b></span></div>`;
+      list.appendChild(el);
+    });
+    if(!res.all || res.all.length===0){
+      list.innerHTML='<div style="font-size:12px;color:var(--muted)">Backend không trả kết quả.</div>';
+    } else {
+      list.innerHTML += '<div style="font-size:11px;color:var(--muted);margin-top:6px">Lưu ý: backend hiện chỉ đo Cost qua EXPLAIN PLAN, chưa đo Elapsed time/Buffer gets thật.</div>';
+    }
+  }catch(e){
+    list.innerHTML=`<div style="font-size:12px;color:#ff9a9a">Lỗi gọi backend: ${e.message}</div>`;
+  }
 }
 document.getElementById('btnGenRewrite').onclick=genRewrites;
 
-// ---------- Index Analyzer module ----------
-const capPrograms=['IMSWEBAPI.DLL','W3WP.EXE','JDBC THIN CLIENT','TOAD.EXE'];
-const capSqlSamples=[
-  {sql:'SELECT ... FROM common.ctl_data_uses WHERE user_id=:1'},
-  {sql:'SELECT ... FROM iamgateway_uat.user_entity WHERE username=:1'},
-  {sql:'UPDATE common.ctl_data_uses SET status=:1 WHERE id=:2'},
-  {sql:'SELECT ... FROM common.credential WHERE user_id=:1'},
-];
-let capRows=[];
-function pushCapRow(){
-  const s=capSqlSamples[Math.floor(Math.random()*capSqlSamples.length)];
-  const row={sid:'3'+Math.floor(Math.random()*90000+10000), prog:capPrograms[Math.floor(Math.random()*capPrograms.length)],
-             sql:s.sql, exec:Math.round(rand(1,40)), elapsed:Math.round(rand(2,180))};
-  capRows.unshift(row);
-  capRows=capRows.slice(0,12);
-  renderCapFeed();
-}
-function renderCapFeed(){
+// ---------- Index Analyzer module (SQL capture thật + what-if thật) ----------
+async function refreshCapFeed(){
   const feed=document.getElementById('capFeed');
-  feed.innerHTML=capRows.map(r=>`<div class="cap-row"><span class="pid">${r.sid}</span><span class="prog">${r.sql}<br><span style="color:var(--muted)">${r.prog}</span></span><span class="met">${r.exec} exec</span><span class="met">${r.elapsed} ms</span></div>`).join('');
+  try{
+    const rows=await apiGet('/sql/top-active?limit=12');
+    feed.innerHTML = (rows||[]).map(r=>`<div class="cap-row"><span class="pid">${r.sql_id||'—'}</span><span class="prog">${(r.sql_text||'').slice(0,80)}<br><span style="color:var(--muted)">${r.parsing_schema_name||''}</span></span><span class="met">${r.executions??'—'} exec</span><span class="met">${r.avg_elapsed_ms??'—'} ms</span></div>`).join('')
+      || '<div style="font-size:12px;color:var(--muted);padding:8px">Chưa có SQL nào đang hoạt động.</div>';
+  }catch(e){
+    feed.innerHTML=`<div style="font-size:12px;color:#ff9a9a;padding:8px">Lỗi gọi backend: ${e.message}</div>`;
+  }
 }
+
+const IDX_CANDIDATES=[
+  {name:'IDX_CTL_DATA_USER_STATUS', table:'COMMON.CTL_DATA_USES', cols:'(user_id, status)',
+   sql_before:`SELECT * FROM common.ctl_data_uses WHERE user_id=1 AND status='ACTIVE'`,
+   create_ddl:`CREATE INDEX common.idx_ctl_data_user_status ON common.ctl_data_uses (user_id, status) INVISIBLE`,
+   sql_after:`SELECT /*+ INDEX(ctl_data_uses common.idx_ctl_data_user_status) */ * FROM common.ctl_data_uses WHERE user_id=1 AND status='ACTIVE'`,
+   drop_ddl:`DROP INDEX common.idx_ctl_data_user_status`},
+  {name:'IDX_USER_ENTITY_UID', table:'IAMGATEWAY_UAT.USER_ENTITY', cols:'(user_id)',
+   sql_before:`SELECT * FROM iamgateway_uat.user_entity WHERE user_id=1`,
+   create_ddl:`CREATE INDEX iamgateway_uat.idx_user_entity_uid ON iamgateway_uat.user_entity (user_id) INVISIBLE`,
+   sql_after:`SELECT /*+ INDEX(user_entity iamgateway_uat.idx_user_entity_uid) */ * FROM iamgateway_uat.user_entity WHERE user_id=1`,
+   drop_ddl:`DROP INDEX iamgateway_uat.idx_user_entity_uid`},
+];
+
 function renderIdxCandidates(){
-  const idx=[
-    {name:'IDX_CTL_DATA_USER_STATUS', table:'COMMON.CTL_DATA_USES', cols:'(user_id, status)', before:820, after:180, pct:78},
-    {name:'IDX_USER_ENTITY_UID', table:'IAMGATEWAY_UAT.USER_ENTITY', cols:'(user_id)', before:410, after:245, pct:40},
-    {name:'IDX_CREDENTIAL_USERID', table:'COMMON.CREDENTIAL', cols:'(user_id)', before:560, after:205, pct:63},
-  ];
   const list=document.getElementById('idxList');
-  list.innerHTML=idx.map(i=>`<div class="idx-card">
+  list.innerHTML=IDX_CANDIDATES.map((i,idx)=>`<div class="idx-card">
     <div class="idx-head"><span class="idx-name">${i.name}</span><span style="color:var(--muted)">${i.table} ${i.cols}</span></div>
-    <div class="idx-bars"><span style="width:38px">Trước</span><div class="idx-bar-bg"><div class="idx-bar" style="width:100%;background:var(--muted)"></div></div><span style="width:40px;text-align:right">${i.before}</span></div>
-    <div class="idx-bars" style="margin-top:4px"><span style="width:38px">Sau</span><div class="idx-bar-bg"><div class="idx-bar" style="width:${100-i.pct}%;background:var(--cyan)"></div></div><span style="width:40px;text-align:right">${i.after}</span></div>
-    <div style="font-size:11px;color:var(--cyan);margin-top:6px">Giảm ~${i.pct}% cost ước tính (what-if, chưa tạo thật)</div>
+    <div id="idxResult-${idx}" style="font-size:11px;color:var(--muted);margin:6px 0">Chưa kiểm tra — bấm nút bên dưới để chạy EXPLAIN PLAN thật (tạo invisible index tạm, test xong tự xoá).</div>
+    <button data-idx="${idx}" class="idx-test-btn" style="background:#171F2B;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 10px;font-size:11px;cursor:pointer;font-family:var(--sans)">Chạy what-if thật</button>
   </div>`).join('');
+  list.querySelectorAll('.idx-test-btn').forEach(btn=>{
+    btn.onclick=async ()=>{
+      const idx=parseInt(btn.dataset.idx);
+      const c=IDX_CANDIDATES[idx];
+      const resultEl=document.getElementById('idxResult-'+idx);
+      resultEl.textContent='Đang chạy EXPLAIN PLAN trước/sau khi tạo invisible index…';
+      try{
+        const res=await apiPost('/analyze/index-whatif', {
+          sql_before:c.sql_before, create_index_ddl:c.create_ddl,
+          sql_after_with_hint:c.sql_after, drop_index_ddl:c.drop_ddl,
+        });
+        const before=res.before_cost, after=res.after_cost;
+        const pct=(before && after)?Math.round((1-after/before)*100):null;
+        resultEl.innerHTML=`Cost trước: <b>${before??'—'}</b> → sau: <b>${after??'—'}</b>`+
+          (pct!=null ? ` (<span style="color:var(--cyan)">giảm ~${pct}%</span>, index tạm đã được xoá)` : '');
+      }catch(e){
+        resultEl.innerHTML=`<span style="color:#ff9a9a">Lỗi: ${e.message}</span>`;
+      }
+    };
+  });
 }
-for(let i=0;i<5;i++) pushCapRow();
 renderIdxCandidates();
-setInterval(pushCapRow, 1400);
+setInterval(refreshCapFeed, 8000); refreshCapFeed();
 </script>
 </body>
 </html>

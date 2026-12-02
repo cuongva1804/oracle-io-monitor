@@ -115,3 +115,40 @@ def explain_cost(sql_text: str, statement_id: str) -> int | None:
         row = cur.fetchone()
         conn.commit()
         return row[0] if row else None
+
+
+def whatif_index(sql_before: str, create_index_ddl: str, sql_after_with_hint: str,
+                  drop_index_ddl: str) -> dict:
+    """What-if index: đo cost trước, tạo invisible index tạm, đo cost sau, rồi xoá index.
+    LƯU Ý: user chạy hàm này cần quyền CREATE/DROP INDEX trên schema đích — monitor_ro
+    chỉ nên có quyền này ở UAT/test, cân nhắc kỹ trước khi dùng trên production."""
+    pool = init_pool()
+    with pool.acquire() as conn:
+        cur = conn.cursor()
+
+        cur.execute("DELETE FROM plan_table WHERE statement_id = 'whatif_before'")
+        cur.execute(f"EXPLAIN PLAN SET STATEMENT_ID = 'whatif_before' FOR {sql_before}")
+        cur.execute("SELECT cost FROM plan_table WHERE statement_id = 'whatif_before' AND id = 0")
+        row = cur.fetchone()
+        before_cost = row[0] if row else None
+
+        created = False
+        after_cost = None
+        try:
+            cur.execute(create_index_ddl)
+            created = True
+            cur.execute("ALTER SESSION SET optimizer_use_invisible_indexes = TRUE")
+            cur.execute("DELETE FROM plan_table WHERE statement_id = 'whatif_after'")
+            cur.execute(f"EXPLAIN PLAN SET STATEMENT_ID = 'whatif_after' FOR {sql_after_with_hint}")
+            cur.execute("SELECT cost FROM plan_table WHERE statement_id = 'whatif_after' AND id = 0")
+            row = cur.fetchone()
+            after_cost = row[0] if row else None
+        finally:
+            if created:
+                try:
+                    cur.execute(drop_index_ddl)
+                except Exception:
+                    log.exception("Không xoá được index tạm '%s' — cần dọn tay!", create_index_ddl)
+            conn.commit()
+
+        return {"before_cost": before_cost, "after_cost": after_cost}
