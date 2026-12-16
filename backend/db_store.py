@@ -124,6 +124,21 @@ def init_db():
           last_used_at TEXT,
           revoked_at   TEXT
         );
+
+        -- Nhật ký tạo schema mẫu (setup_sample_schema.py), hiển thị ở tab SQL Rewrite
+        CREATE TABLE IF NOT EXISTS sample_setup_log (
+          id            INTEGER PRIMARY KEY AUTOINCREMENT,
+          run_id        TEXT NOT NULL,
+          step_no       INTEGER NOT NULL,
+          title         TEXT NOT NULL,
+          sql_text      TEXT NOT NULL,
+          status        TEXT NOT NULL,
+          rows_affected INTEGER,
+          elapsed_ms    INTEGER,
+          error         TEXT,
+          ran_at        TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sample_setup_run ON sample_setup_log (run_id, step_no);
         """)
     log.info("SQLite store sẵn sàng tại %s", SQLITE_PATH)
 

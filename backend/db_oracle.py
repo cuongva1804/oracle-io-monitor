@@ -4,6 +4,7 @@ pip install python-oracledb
 """
 import oracledb
 import logging
+import re
 from config import (ORACLE_USER, ORACLE_PASSWORD, ORACLE_DSN, ORACLE_POOL_MIN, ORACLE_POOL_MAX,
                     ORACLE_DISABLE_OOB)
 
@@ -105,13 +106,23 @@ def get_top_sql(limit: int = 20) -> list[dict]:
     """, {"lim": limit})
 
 
-def explain_cost(sql_text: str, statement_id: str) -> int | None:
-    """Chạy EXPLAIN PLAN cho 1 câu SQL, trả về cost. Dùng cho module SQL Rewrite."""
-    pool = init_pool()
+_STATEMENT_ID_RE = re.compile(r"^[A-Za-z0-9_]{1,30}$")
+
+
+def explain_cost(sql_text: str, statement_id: str, pool=None) -> int | None:
+    """Chạy EXPLAIN PLAN cho 1 câu SQL, trả về cost. Dùng cho module SQL Rewrite.
+
+    Oracle không cho bind variable ở `SET STATEMENT_ID` (ORA-01780: string literal required),
+    nên statement_id được ghép thẳng vào câu lệnh. Vì vậy chỉ chấp nhận ký tự an toàn."""
+    if not _STATEMENT_ID_RE.match(statement_id):
+        raise ValueError(f"statement_id không hợp lệ: {statement_id!r}")
+    # Người dùng hay dán câu SQL kèm dấu ';' ở cuối -> EXPLAIN PLAN báo ORA-00933/ORA-00911
+    sql_text = sql_text.strip().rstrip(";").rstrip()
+    pool = pool or init_pool()  # mặc định CSDL chính; truyền pool khác để chạy trên target khác
     with pool.acquire() as conn:
         cur = conn.cursor()
         cur.execute("DELETE FROM plan_table WHERE statement_id = :sid", {"sid": statement_id})
-        cur.execute(f"EXPLAIN PLAN SET STATEMENT_ID = :sid FOR {sql_text}", {"sid": statement_id})
+        cur.execute(f"EXPLAIN PLAN SET STATEMENT_ID = '{statement_id}' FOR {sql_text}")
         cur.execute("SELECT cost FROM plan_table WHERE statement_id = :sid AND id = 0",
                      {"sid": statement_id})
         row = cur.fetchone()

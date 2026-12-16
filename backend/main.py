@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+import oracledb
 
 import auth
 import db_oracle
@@ -129,17 +130,49 @@ class RewriteCandidate(BaseModel):
 
 class RewriteRequest(BaseModel):
     candidates: list[RewriteCandidate]
+    # Tên kết nối trong /connections để chạy EXPLAIN PLAN; bỏ trống = CSDL chính
+    target: str | None = None
 
 
-# EXPLAIN PLAN không thực thi câu lệnh nên chỉ cần viewer
-@app.post("/analyze/rewrite", dependencies=[Depends(viewer)])
-def analyze_rewrite(req: RewriteRequest):
+# EXPLAIN PLAN không thực thi câu lệnh nên chỉ cần viewer (trên CSDL được chọn)
+@app.post("/analyze/rewrite")
+def analyze_rewrite(req: RewriteRequest, username: str = Depends(current_user)):
+    target = req.target or PRIMARY_CONNECTION_NAME
+    ensure_role(username, target, "viewer")
+    pool = None
+    if target != PRIMARY_CONNECTION_NAME:
+        try:
+            pool = conn_registry.get_pool(target)
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    # Mỗi phương án chạy độc lập: 1 câu lỗi (sai cú pháp, bảng không tồn tại...) chỉ đánh dấu
+    # lỗi cho phương án đó, không làm hỏng cả request.
     results = []
     for i, c in enumerate(req.candidates):
-        cost = db_oracle.explain_cost(c.sql_text, statement_id=f"rw_{i}")
-        results.append({"title": c.title, "sql_text": c.sql_text, "cost": cost})
-    results.sort(key=lambda r: (r["cost"] is None, r["cost"]))
-    return {"best": results[0] if results else None, "all": results}
+        try:
+            cost = db_oracle.explain_cost(c.sql_text, statement_id=f"rw_{i}", pool=pool)
+            results.append({"title": c.title, "sql_text": c.sql_text, "cost": cost, "error": None})
+        except oracledb.DatabaseError as e:
+            msg = str(e).splitlines()[0]
+            log.info("EXPLAIN PLAN lỗi cho phương án '%s': %s", c.title, msg)
+            results.append({"title": c.title, "sql_text": c.sql_text, "cost": None, "error": msg})
+    results.sort(key=lambda r: (r["cost"] is None, r["cost"] or 0))
+    best = results[0] if results and results[0]["cost"] is not None else None
+    return {"best": best, "all": results}
+
+
+@app.get("/sample/setup-log", dependencies=[Depends(viewer)])
+def api_sample_setup_log():
+    """Các bước của lần chạy setup_sample_schema.py gần nhất (tạo APPUSER.ORDERS)."""
+    with ts.get_conn() as conn:
+        row = conn.execute("SELECT run_id FROM sample_setup_log ORDER BY id DESC LIMIT 1").fetchone()
+        if not row:
+            return {"run_id": None, "steps": []}
+        steps = conn.execute(
+            "SELECT step_no, title, sql_text, status, rows_affected, elapsed_ms, error, ran_at "
+            "FROM sample_setup_log WHERE run_id=? ORDER BY step_no", (row["run_id"],),
+        ).fetchall()
+    return {"run_id": row["run_id"], "steps": [dict(s) for s in steps]}
 
 
 # ---------------------------------------------------------------

@@ -105,6 +105,25 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
 .rewrite-item.best{border-color:rgba(79,209,197,.5);background:rgba(79,209,197,.06)}
 .rewrite-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .rewrite-title{font-size:12.5px;font-weight:600}
+.setup-panel{border:1px solid var(--line);border-radius:8px;background:var(--panel2);padding:10px 12px;margin-bottom:14px}
+.setup-panel summary{cursor:pointer;font-size:12.5px;font-weight:600}
+.setup-summary{font-weight:400;color:var(--muted);margin-left:6px}
+.setup-empty{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.6}
+.setup-empty code{font-family:var(--mono);font-size:11px;color:var(--text);word-break:break-all}
+.setup-step{border-top:1px solid var(--line);padding:8px 0}
+.setup-step:first-child{margin-top:8px}
+.setup-step-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px}
+.setup-step-head .no{font-family:var(--mono);color:var(--muted)}
+.setup-step-head .meta{color:var(--muted);font-family:var(--mono);font-size:11px;margin-left:auto}
+.st{font-size:10px;padding:1px 7px;border-radius:999px;font-family:var(--mono)}
+.st.ok{background:rgba(79,209,197,.15);color:var(--cyan)}
+.st.error{background:rgba(229,72,77,.15);color:#ff9a9a}
+.st.skipped{background:rgba(124,134,150,.15);color:var(--muted)}
+.setup-step pre{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:pre-wrap;margin:6px 0 0;line-height:1.5;overflow-x:auto}
+.setup-step .err{font-size:11px;color:#ff9a9a;margin-top:4px}
+.rw-controls{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:10px}
+.rw-controls label{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted)}
+.rw-controls select{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:7px;padding:6px 8px;font-size:12px;font-family:var(--sans);min-width:220px;max-width:100%}
 .badge-best{font-size:10px;background:rgba(79,209,197,.18);color:var(--cyan);padding:2px 8px;border-radius:999px}
 .rewrite-sql{font-family:var(--mono);font-size:11px;color:var(--muted);white-space:pre-wrap;margin:6px 0;line-height:1.5}
 .rewrite-metrics{display:flex;gap:18px;font-size:11px;color:var(--muted)}
@@ -224,6 +243,18 @@ input[type=range]{width:100%;accent-color:var(--cyan)}
   <div class="card" id="rewriteView" style="display:none">
     <h2>SQL Rewrite & so sánh chi phí</h2>
     <p class="desc">Sinh các phương án viết lại tương đương logic, so sánh Cost (optimizer) và Elapsed time, không thay đổi kết quả trả về.</p>
+    <details class="setup-panel" id="setupPanel" open>
+      <summary>Dữ liệu mẫu APPUSER.ORDERS: quá trình tạo bảng &amp; insert <span id="setupSummary" class="setup-summary"></span></summary>
+      <div id="setupSteps"><div class="setup-empty">Đang tải…</div></div>
+    </details>
+    <div class="rw-controls">
+      <label>Bộ câu SQL
+        <select id="rwSetSelect"></select>
+      </label>
+      <label>Chạy EXPLAIN PLAN trên CSDL
+        <select id="rwTargetSelect"><option value="">primary (CSDL chính)</option></select>
+      </label>
+    </div>
     <div class="sql-orig" id="origSql"></div>
     <button id="btnGenRewrite" style="background:#171F2B;border:1px solid var(--line);color:var(--text);border-radius:7px;padding:7px 14px;font-size:12px;cursor:pointer;font-family:var(--sans);margin-bottom:14px">⟳ Sinh phương án khác</button>
     <div id="rewriteList"></div>
@@ -262,6 +293,10 @@ tokenInput.addEventListener('change', ()=>{
 });
 
 function apiUrl(path){ return apiBase + path; }
+// Dữ liệu từ backend (câu SQL, thông báo lỗi Oracle...) phải escape trước khi đưa vào innerHTML
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 function authHeaders(extra){
   const h = Object.assign({}, extra||{});
   if(apiToken) h['Authorization'] = 'Bearer ' + apiToken;
@@ -446,7 +481,7 @@ function renderWaits(waitSamples){
     if(crit) anyCrit=true;
     const row=document.createElement('div');
     row.className='wait-row';
-    row.innerHTML=`<div class="wait-name">${ev}</div>
+    row.innerHTML=`<div class="wait-name">${escapeHtml(ev)}</div>
       <div class="wait-bar-bg"><div class="wait-bar" style="width:${pct}%;background:${crit?'var(--red)':'var(--cyan)'}"></div></div>
       <div class="wait-val">${s.value.toFixed(1)} ms</div>`;
     waitList.appendChild(row);
@@ -535,7 +570,12 @@ function showView(tab,view){
   view.style.display='block';
 }
 tabLive.onclick=()=>showView(tabLive, liveView);
-tabRewrite.onclick=()=>{showView(tabRewrite, rewriteView); if(!document.getElementById('rewriteList').children.length) genRewrites();};
+tabRewrite.onclick=async()=>{
+  showView(tabRewrite, rewriteView);
+  loadSetupLog();
+  await loadRewriteTargets();
+  if(!document.getElementById('rewriteList').children.length) genRewrites();
+};
 tabIndex.onclick=()=>showView(tabIndex, indexView);
 tabReplay.onclick=()=>{showView(tabReplay, replayCard); loadReplay();};
 
@@ -610,7 +650,7 @@ function updateReplay(){
   const targetTs=minTs+(pct/100)*(maxTs-minTs);
   const nearInc=replayIncidents.find(i=>Math.abs(i.ts.getTime()-targetTs)<Math.max((maxTs-minTs)/100,60000));
   if(nearInc){
-    detail.innerHTML=`<span class="sev-tag ${nearInc.severity}">${nearInc.severity==='crit'?'NGHIÊM TRỌNG':'CẢNH BÁO'}</span><b>${nearInc.title}</b><br>${nearInc.detail||''}<br>Giá trị gần thời điểm này: <b>${point.value}</b>`;
+    detail.innerHTML=`<span class="sev-tag ${nearInc.severity}">${nearInc.severity==='crit'?'NGHIÊM TRỌNG':'CẢNH BÁO'}</span><b>${escapeHtml(nearInc.title)}</b><br>${escapeHtml(nearInc.detail||'')}<br>Giá trị gần thời điểm này: <b>${escapeHtml(point.value)}</b>`;
   } else {
     detail.innerHTML=`Thời điểm ${fmtTime(point.ts)} — giá trị: <b>${point.value}</b>. Không có sự cố ghi nhận gần thời điểm này.`;
   }
@@ -644,12 +684,45 @@ document.getElementById('btnJumpPrev').onclick=()=>{
 };
 
 // ---------- SQL Rewrite module (gọi backend /analyze/rewrite — EXPLAIN PLAN thật) ----------
+// --- Bộ câu 1: bảng mẫu APPUSER.ORDERS (tạo bằng backend/setup_sample_schema.py trên ORCLPDB1)
+const ordersOrigSql = `SELECT o.order_id, o.customer_id, o.amount
+FROM appuser.orders o
+WHERE o.status = 'PAID'
+  AND o.amount > (SELECT AVG(i.amount) FROM appuser.orders i
+                  WHERE i.customer_id = o.customer_id)
+ORDER BY o.amount DESC`;
+const ORDERS_CANDIDATES=[
+  {title:'Bản gốc — subquery tương quan', sql_text: ordersOrigSql},
+  {title:'Rewrite A — hàm cửa sổ AVG() OVER', sql_text:
+`SELECT order_id, customer_id, amount
+FROM (SELECT o.order_id, o.customer_id, o.amount, o.status,
+             AVG(o.amount) OVER (PARTITION BY o.customer_id) AS avg_amt
+      FROM appuser.orders o)
+WHERE status = 'PAID' AND amount > avg_amt
+ORDER BY amount DESC`},
+  {title:'Rewrite B — JOIN với bảng tổng hợp trước', sql_text:
+`SELECT o.order_id, o.customer_id, o.amount
+FROM appuser.orders o
+JOIN (SELECT customer_id, AVG(amount) AS avg_amt
+      FROM appuser.orders GROUP BY customer_id) a
+  ON a.customer_id = o.customer_id
+WHERE o.status = 'PAID' AND o.amount > a.avg_amt
+ORDER BY o.amount DESC`},
+  {title:'Rewrite C — subquery + index hint', sql_text:
+`SELECT o.order_id, o.customer_id, o.amount
+FROM appuser.orders o
+WHERE o.status = 'PAID'
+  AND o.amount > (SELECT /*+ INDEX(i IDX_ORDERS_CUSTOMER) */ AVG(i.amount)
+                  FROM appuser.orders i WHERE i.customer_id = o.customer_id)
+ORDER BY o.amount DESC`},
+];
+
+// --- Bộ câu 2: truy vấn gốc trên môi trường cdbims (CTL_DATA_USES)
 const origSqlText = `SELECT u.user_id, u.username, d.data_type, d.purpose
 FROM common.ctl_data_uses d, iamgateway_uat.user_entity u
 WHERE d.user_id = u.user_id
   AND d.status = 'ACTIVE'
 ORDER BY d.created_date DESC`;
-document.getElementById('origSql').textContent = origSqlText;
 
 const REWRITE_CANDIDATES=[
   {title:'Bản gốc (như hiện tại)', sql_text: origSqlText},
@@ -673,19 +746,78 @@ WHERE d.status = 'ACTIVE'
 ORDER BY d.created_date DESC`},
 ];
 
+// preferTarget: tên kết nối nên chọn sẵn khi đổi sang bộ câu này (nếu có trong /connections)
+const CANDIDATE_SETS=[
+  {id:'orders', label:'APPUSER.ORDERS (dữ liệu mẫu, ORCLPDB1)', candidates: ORDERS_CANDIDATES, preferTarget:'orclpdb1'},
+  {id:'ctl', label:'COMMON.CTL_DATA_USES (cdbims)', candidates: REWRITE_CANDIDATES, preferTarget:''},
+];
+const rwSetSelect=document.getElementById('rwSetSelect');
+const rwTargetSelect=document.getElementById('rwTargetSelect');
+rwSetSelect.innerHTML=CANDIDATE_SETS.map(s=>`<option value="${s.id}">${escapeHtml(s.label)}</option>`).join('');
+function currentSet(){ return CANDIDATE_SETS.find(s=>s.id===rwSetSelect.value) || CANDIDATE_SETS[0]; }
+function applySet(){
+  const set=currentSet();
+  document.getElementById('origSql').textContent = set.candidates[0].sql_text;
+  if([...rwTargetSelect.options].some(o=>o.value===set.preferTarget)) rwTargetSelect.value=set.preferTarget;
+}
+rwSetSelect.onchange=()=>{ applySet(); genRewrites(); };
+rwTargetSelect.onchange=()=>genRewrites();
+applySet();
+
+async function loadRewriteTargets(){
+  try{
+    const conns=await apiGet('/connections');
+    const keep=rwTargetSelect.value;
+    rwTargetSelect.innerHTML='<option value="">primary (CSDL chính)</option>' + (conns||[])
+      .filter(c=>c.name!=='primary')
+      .map(c=>`<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)} — ${escapeHtml(c.dsn)}</option>`).join('');
+    if([...rwTargetSelect.options].some(o=>o.value===keep)) rwTargetSelect.value=keep;
+    applySet();
+  }catch(e){ /* giữ lựa chọn mặc định "primary" */ }
+}
+
+async function loadSetupLog(){
+  const box=document.getElementById('setupSteps'), sum=document.getElementById('setupSummary');
+  try{
+    const res=await apiGet('/sample/setup-log');
+    if(!res.steps || !res.steps.length){
+      sum.textContent='— chưa chạy';
+      box.innerHTML=`<div class="setup-empty">Chưa tạo dữ liệu mẫu. Chạy trong thư mục <code>backend/</code>:<br>
+        <code>./venv/bin/python setup_sample_schema.py --credentials-file &lt;file thông tin DBA&gt;</code></div>`;
+      return;
+    }
+    const nErr=res.steps.filter(s=>s.status==='error').length;
+    const totalMs=res.steps.reduce((a,s)=>a+(s.elapsed_ms||0),0);
+    sum.textContent=`— lần chạy ${res.run_id}: ${res.steps.length} bước, ${nErr?nErr+' lỗi':'thành công'}, ${totalMs} ms`;
+    box.innerHTML=res.steps.map(s=>`<div class="setup-step">
+      <div class="setup-step-head"><span class="no">${escapeHtml(s.step_no)}.</span>
+        <b>${escapeHtml(s.title)}</b><span class="st ${escapeHtml(s.status)}">${escapeHtml(s.status)}</span>
+        <span class="meta">${s.rows_affected!=null?escapeHtml(s.rows_affected)+' dòng · ':''}${escapeHtml(s.elapsed_ms??'—')} ms</span></div>
+      <pre>${escapeHtml(s.sql_text)}</pre>
+      ${s.error?`<div class="err">${escapeHtml(s.error)}</div>`:''}
+    </div>`).join('');
+  }catch(e){
+    sum.textContent='';
+    box.innerHTML=`<div class="setup-empty" style="color:#ff9a9a">Lỗi tải nhật ký: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
 async function genRewrites(){
   const list=document.getElementById('rewriteList');
   list.innerHTML='<div style="font-size:12px;color:var(--muted)">Đang chạy EXPLAIN PLAN thật trên Oracle…</div>';
   try{
-    const res=await apiPost('/analyze/rewrite', {candidates: REWRITE_CANDIDATES});
+    const res=await apiPost('/analyze/rewrite', {candidates: currentSet().candidates, target: rwTargetSelect.value || null});
     list.innerHTML='';
     (res.all||[]).forEach(v=>{
       const isBest=res.best && v.title===res.best.title;
       const el=document.createElement('div');
       el.className='rewrite-item'+(isBest?' best':'');
-      el.innerHTML=`<div class="rewrite-head"><span class="rewrite-title">${v.title}</span>${isBest?'<span class="badge-best">Đề xuất</span>':''}</div>
-        <div class="rewrite-sql">${v.sql_text}</div>
-        <div class="rewrite-metrics"><span>Cost (EXPLAIN PLAN thật): <b>${v.cost ?? '—'}</b></span></div>`;
+      const metric = v.error
+        ? `<span style="color:#ff9a9a">Lỗi EXPLAIN PLAN: ${escapeHtml(v.error)}</span>`
+        : `<span>Cost (EXPLAIN PLAN thật): <b>${escapeHtml(v.cost ?? '—')}</b></span>`;
+      el.innerHTML=`<div class="rewrite-head"><span class="rewrite-title">${escapeHtml(v.title)}</span>${isBest?'<span class="badge-best">Đề xuất</span>':''}</div>
+        <div class="rewrite-sql">${escapeHtml(v.sql_text)}</div>
+        <div class="rewrite-metrics">${metric}</div>`;
       list.appendChild(el);
     });
     if(!res.all || res.all.length===0){
@@ -694,7 +826,7 @@ async function genRewrites(){
       list.innerHTML += '<div style="font-size:11px;color:var(--muted);margin-top:6px">Lưu ý: backend hiện chỉ đo Cost qua EXPLAIN PLAN, chưa đo Elapsed time/Buffer gets thật.</div>';
     }
   }catch(e){
-    list.innerHTML=`<div style="font-size:12px;color:#ff9a9a">Lỗi gọi backend: ${e.message}</div>`;
+    list.innerHTML=`<div style="font-size:12px;color:#ff9a9a">Lỗi gọi backend: ${escapeHtml(e.message)}</div>`;
   }
 }
 document.getElementById('btnGenRewrite').onclick=genRewrites;
@@ -704,10 +836,10 @@ async function refreshCapFeed(){
   const feed=document.getElementById('capFeed');
   try{
     const rows=await apiGet('/sql/top-active?limit=12');
-    feed.innerHTML = (rows||[]).map(r=>`<div class="cap-row"><span class="pid">${r.sql_id||'—'}</span><span class="prog">${(r.sql_text||'').slice(0,80)}<br><span style="color:var(--muted)">${r.parsing_schema_name||''}</span></span><span class="met">${r.executions??'—'} exec</span><span class="met">${r.avg_elapsed_ms??'—'} ms</span></div>`).join('')
+    feed.innerHTML = (rows||[]).map(r=>`<div class="cap-row"><span class="pid">${escapeHtml(r.sql_id||'—')}</span><span class="prog">${escapeHtml((r.sql_text||'').slice(0,80))}<br><span style="color:var(--muted)">${escapeHtml(r.parsing_schema_name||'')}</span></span><span class="met">${escapeHtml(r.executions??'—')} exec</span><span class="met">${escapeHtml(r.avg_elapsed_ms??'—')} ms</span></div>`).join('')
       || '<div style="font-size:12px;color:var(--muted);padding:8px">Chưa có SQL nào đang hoạt động.</div>';
   }catch(e){
-    feed.innerHTML=`<div style="font-size:12px;color:#ff9a9a;padding:8px">Lỗi gọi backend: ${e.message}</div>`;
+    feed.innerHTML=`<div style="font-size:12px;color:#ff9a9a;padding:8px">Lỗi gọi backend: ${escapeHtml(e.message)}</div>`;
   }
 }
 
@@ -747,7 +879,7 @@ function renderIdxCandidates(){
         resultEl.innerHTML=`Cost trước: <b>${before??'—'}</b> → sau: <b>${after??'—'}</b>`+
           (pct!=null ? ` (<span style="color:var(--cyan)">giảm ~${pct}%</span>, index tạm đã được xoá)` : '');
       }catch(e){
-        resultEl.innerHTML=`<span style="color:#ff9a9a">Lỗi: ${e.message}</span>`;
+        resultEl.innerHTML=`<span style="color:#ff9a9a">Lỗi: ${escapeHtml(e.message)}</span>`;
       }
     };
   });
